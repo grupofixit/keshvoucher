@@ -1,0 +1,38 @@
+# Copyright (c) Grupo FixIT, Limitada. Todos os direitos reservados.
+# Software Licenciado exclusivamente para Grupo FixIT, Limitada.
+# Contacto: dev@grupofixit.co.mz | Produto: KeshVoucher (Moeda Virtual Kesh)
+
+# Secrets & Environment Variables (NUNCA enviar para o GitHub!)
+.env
+**/.env
+.env.local
+**/.env.local
+.env.*.local
+**/.env.*.local
+!.env.example
+!**/.env.example
+backend/.env
+web-portal/.env.local
+
+# Compiled Binaries
+*.exe
+*.dll
+*.so
+*.dylib
+backend/kesh_server.exe
+
+# Node / Next.js / TypeScript Build Artifacts
+node_modules/
+.next/
+dist/
+out/
+*.tsbuildinfo
+npm-debug.log*
+yarn-error.log*
+
+# OS / IDE Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

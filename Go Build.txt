@@ -1,0 +1,1 @@
+cmd.exe /c "cd /d c:\Users\NAXASERVE\Grupo FixIT\KeshVoucher\backend && go build -o kesh_server.exe ./cmd/server"

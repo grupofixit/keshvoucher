@@ -1,0 +1,465 @@
+# REGISTO IMUTÁVEL DE ENGENHARIA E TAREFAS — KESHVOUCHER
+**Propriedade Exclusiva:** Grupo FixIT, Limitada | Contacto: dev@grupofixit.co.mz
+**Regra de Governação Multi-Agente:** Ficheiro *Append-Only* (Imutável). É ESTRITAMENTE PROIBIDO apagar ou sobrescrever registos históricos. Apenas é permitido adicionar novas secções, novas tarefas ou atualizar o estado de tarefas (`[ ]` -> `[x]`) com anotações de implementação, data/hora e autor.
+
+---
+
+## 1. Log Histórico de Conclusões de Engenharia
+
+### [2026-10-29 01:59 - 03:20] — Agente Arquiteto Principal (Inicialização do MVP)
+- [x] **Configuração de Ambiente Nativo Windows 10/11**: Setup automatizado via PowerShell sem recurso a Docker ou contentores.
+- [x] **Base de Dados & Conexão Local**: PostgreSQL em `localhost:5432` (`keshvoucher_db`) e Memurai/Redis em `localhost:6379`.
+- [x] **Modelagem Financeira em Centavos**: Todos os valores tratados como inteiros de 64 bits (`int64` / `BIGINT`).
+- [x] **Gerador Criptográfico de KeshPins (`internal/voucher/generator.go`)**:
+  - Geração de 16 dígitos com checksum de Luhn no último dígito.
+  - Formato de exibição `XXXX-XXXX-XXXX-XXXX` e máscara `****-****-****-XXXX`.
+  - Hashing HMAC-SHA256 para `pin_hash` na tabela `vouchers` sem PIN em texto limpo.
+- [x] **Serviço de Vouchers & Troco/Split Atómico (`internal/voucher/service.go`)**:
+  - Emissão, resgate total e resgate parcial com emissão de novo KeshPin de troco.
+  - Bloqueio pessimista `SELECT ... FOR UPDATE` nas transações atómicas.
+  - Idempotência suportada via `X-Idempotency-Key` e cache Redis.
+- [x] **Motor de Taxas de Operadoras (`internal/fees/fees.go`)**:
+  - Suporte a taxas B2C/C2B configuráveis (M-Pesa 3%, e-Mola 2.5%, mKesh 2%, SIMOrede 1.5%).
+  - Rotas `GET /api/v1/fees`, `PUT /api/v1/fees/{provider}` e `POST /api/v1/fees/calculate`.
+- [x] **Kesh Arcade & Roda da Sorte 6 Slots (`internal/vas/vas.go`)**:
+  - 6 quadrantes exatos (2 "Não ganhou nada", 1 "Gire novamente", 1 "2 Kesh", 1 "5 Kesh", 1 "10 Kesh").
+  - Probabilidade matemática calibrada em 5% para prémios em Kesh.
+  - 1 spin diário gratuito + 1 free spin a cada 100 MT queimados (`arcade_spins`).
+- [x] **Gateway USSD Nacional (*777#) (`internal/ussd/gateway.go`)**:
+  - Máquina de estados USSD com bloqueio para não cadastrados.
+  - Onboarding KYC em 5 passos (Nome, Dia, Mês, Ano, BI e PIN de 4 dígitos).
+  - Emissão de Identificador Mãe (`KSH-CUST-XXXXXX`).
+- [x] **Frontend Web Next.js Unificado (`web-portal/`)**:
+  - 7 separadores: Backoffice FixIT, Portal Dev, Terminal POS, Split & Troco, Recargas VAS, Kesh Arcade e USSD Simulator.
+
+---
+
+## 2. Tarefas Atuais (Em Execução — Módulo Auth FinTech)
+**Objetivo:** Implementar o módulo completo de autenticação e controle de acesso com padrões rigorosos de segurança FinTech e conformidade bancária.
+
+- [x] **Garantir Coluna `username` e Migrações de Segurança**:
+  - [x] Adicionar coluna `username VARCHAR(60) UNIQUE` na tabela `users`.
+  - [x] Adicionar tabela `auth_audit_logs` para rastreio imutável de acessos (login, logout, falhas, rotação de tokens, bloqueios).
+  - [x] Adicionar campos de proteção contra força bruta: `failed_login_attempts INT DEFAULT 0`, `locked_until TIMESTAMPTZ`.
+- [x] **Seed Obrigatório do Utilizador Mestre**:
+  - [x] Utilizador: `dev`
+  - [x] Palavra-passe: `C@ded1234`
+  - [x] Email: `dev@grupofixit.co.mz`
+  - [x] Perfil: `SUPER_ADMIN`
+  - [x] Carteira Custódia / Admin associada.
+  - [x] Garantir execução idempotente (`ON CONFLICT DO UPDATE`) para não depender de contadores antigos.
+- [x] **Camadas de Segurança FinTech no Backend (`internal/auth/`)**:
+  - [x] Login unificado multi-identificador: aceitar `username`, `email`, `phone_number` ou `kesh_id`.
+  - [x] Proteção contra ataques de força bruta com bloqueio temporal de conta após tentativas falhadas.
+  - [x] Registo de auditoria imutável em `auth_audit_logs`.
+  - [x] Rotação de Refresh Token com deteção de reuso (se um refresh token revogado for reutilizado, revogar todas as sessões do utilizador por suspeita de intrusão).
+  - [x] Endpoints expostos:
+    - `POST /api/v1/auth/login`
+    - `POST /api/v1/auth/register` (KYC de utilizadores)
+    - `POST /api/v1/auth/refresh`
+    - `POST /api/v1/auth/logout`
+    - `GET /api/v1/auth/me`
+    - `GET /api/v1/auth/sessions` e `DELETE /api/v1/auth/sessions/{id}`
+    - `GET /api/v1/auth/audit-logs`
+- [x] **Módulo de Autenticação no Frontend (`web-portal/`)**:
+  - [x] Tela de Login FinTech com alternância para Registo KYC.
+  - [x] Autenticação persistente com armazenamento seguro de token JWT e Refresh Token.
+  - [x] Exibição de sessão do utilizador conectado (`dev` / `SUPER_ADMIN`) no cabeçalho com botão de Logout e modal de segurança / auditoria.
+  - [x] Botão de preenchimento rápido das credenciais `dev` / `C@ded1234` para facilidade de testes.
+
+---
+
+## 3. Backlog de Engenharia FinTech & Melhorias Futuras
+- [ ] **Módulo de Liquidação Interbancária D+1**: Rotina diária de fecho contabilístico de posições com operadoras e comerciantes.
+- [ ] **Emissão de Vouchers em Lote (Batch Minting)**: API e tela administrativa para emitir lotes com download criptografado (AES-GCM / PGP) para grandes distribuidores.
+- [ ] **Webhook Dead-Letter Queue & Replay Console**: Interface para reprocessamento manual de webhooks que falharam após todas as tentativas.
+- [ ] **Integração Real SIMO / M-Pesa / e-Mola**: Conexão com os endpoints de produção dos gateways locais de Moçambique.
+
+---
+
+## 4. Auditoria Arquitetural & Especificação de Endpoints FinTech
+
+### [2026-10-29 10:50 - 13:00] — Agente Arquiteto Principal de Backend Go (Auditoria de Arquitetura & Especificação FinTech)
+- [x] **Auditoria Completa de Resiliência e Concorrência do Core Go**:
+  - Análise detalhada dos fluxos de `SELECT ... FOR UPDATE` em `voucher/service.go` e identificação da falha crítica de falta de bloco transacional em `checkout.go` (`PaySession`).
+  - Diagnóstico da janela de vulnerabilidade a corridas de requisições simultâneas (*in-flight race condition*) no cache Redis e proposta do padrão atômico `SET NX` com TTL.
+  - Alinhamento de timeouts: identificada discrepância entre `middleware.Timeout(60s)` e `http.Server.WriteTimeout(15s)`, propondo 15s no Chi e 30s no HTTP Server com circuit breakers.
+  - Análise de concorrência e graceful shutdown: identificado risco de encerramento abrupto de goroutines soltas no `WebhookDispatcher` e necessidade de worker pool com `sync.WaitGroup`.
+- [x] **Publicação do Documento Oficial de Recomendações e Novos Endpoints**:
+  - Elaboração do ficheiro `docs/BACKEND_ARCHITECTURE_RECOMMENDATIONS.md` com cabeçalho oficial do Grupo FixIT, Limitada.
+  - Especificação detalhada dos novos módulos FinTech:
+    1. Reembolso SDK (`POST /api/v1/sdk/vouchers/refund`) com modos `NEW_VOUCHER`, `REVERT_ORIGINAL` e `CREDIT_CUSTOMER_WALLET`.
+    2. Emissão em Lote / Batch Minting (`POST /api/v1/sdk/vouchers/batch-issue`) assíncrono com criptografia AES-256-GCM.
+    3. Liquidação Interbancária e Clearing D+1 (`POST /api/v1/admin/settlement/run`).
+    4. Two-Phase Commit com Reserva Temporária (`POST /api/v1/sdk/vouchers/hold` e `/commit`).
+
+---
+
+## 5. Auditoria de Segurança FinTech & Conformidade Bancária
+
+### [2026-10-29 12:45 - 13:10] — Auditor Principal de Segurança FinTech & Conformidade Bancária
+- [x] **Auditoria Completa de Segurança Criptográfica & Conformidade Bancária (Moçambique)**:
+  - Análise exaustiva do modelo de dados (`Database Model.md` vs `backend/internal/database/migrations.go`): validação de tipos `BIGINT`/`int64` (centavos sem ponto flutuante), divergências estruturais e cobertura de índices em chaves estrangeiras.
+  - Análise do ciclo de vida do voucher: geração com CSPRNG e Luhn no 16º dígito, `pin_hash` com HMAC-SHA256 em repouso, concorrência pessimista (`SELECT ... FOR UPDATE`), Hot-Cancel e Split com KYC obrigatório.
+  - Avaliação de integridade contábil e partidas dobradas (`ledger_transactions` vs `wallets`): detecção de falha de fechamento contábil no débito da custódia central (`SYSTEM_ESCROW`) e falta de crédito das taxas de serviço em carteira de receita (`SYSTEM_REVENUE`).
+  - Análise de autenticação e credenciais: identificação de risco crítico em tokens de bypass para desenvolvimento (`demo_admin_token`, `demo_agent_token`, `test_signature_bypass_for_dev`), rotação de tokens JWT/Refresh e auditoria imutável (`auth_audit_logs`).
+  - Emissão e publicação do relatório oficial: `docs/FINTECH_SECURITY_AUDIT.md` com cabeçalho corporativo do Grupo FixIT, Limitada e matriz de riscos P0 a P2.
+
+---
+
+## 6. Resolução de Bugs Críticos, Gestão de Perfis & Fechamento Contábil FinTech
+
+### [2026-10-29 13:45 - 14:15] — Engenheiro Principal de Sistemas FinTech & Concorrência
+- [x] **Correção da Falha de Registo USSD / Check Constraint `users_role_check` (SQLSTATE 23514)**:
+  - **Problema:** A constraint pré-existente no PostgreSQL não contemplava o papel `'CONSUMER'`, provocando `violates check constraint "users_role_check" (SQLSTATE 23514)` no final do fluxo de registo USSD via `gateway.go`.
+  - **Resolução:** Adicionada alteração DDL idempotente em `backend/internal/database/migrations.go` para remover e recriar as constraints `users_role_check` e `wallets_owner_type_check`, incluindo formalmente `'CONSUMER'` e `'SYSTEM_REVENUE'`.
+  - **Resultado:** Utilizadores cadastrados pelo USSD (`*777#`) têm suas contas e carteiras criadas com sucesso imediato.
+- [x] **Correção do Fluxo de Login USSD para Números Existentes**:
+  - **Problema:** Números já registados na base de dados não exibiam a tela de login por divergências de formatação telefónica (`+258` vs formato local de 9 dígitos) e ausência de PIN USSD para utilizadores criados via portal web.
+  - **Resolução em `internal/ussd/gateway.go`:**
+    - Criada a função `normalizeMozPhone(raw)` que normaliza qualquer variação de número moçambicano (`+258XXXXXXXXX`, `258XXXXXXXXX`, `8XXXXXXXX`, com ou sem espaços/hífens) e consulta a base de dados via `WHERE u.phone_number = ANY($1)`.
+    - Implementado tratamento inteligente para utilizadores que ainda não têm `ussd_pin_hash`: no primeiro acesso discando `*777#`, o gateway convida a definir o PIN secreto de 4 dígitos em 1 passo e prossegue para o menu autenticado.
+    - Utilizadores com PIN ativo recebem imediatamente a saudação personalizada e prompt de PIN: `"CON Olá, [Nome]!\nID Mae: [KeshID]\nDigite o seu PIN de 4 digitos para aceder:"`.
+    - Seed automático do consumidor `Carlos Matsinhe` (`+258841234567`, PIN `1234`, saldo `450.00 MT`) e do PIN USSD para `dev` (`1234`).
+- [x] **Desenvolvimento Completo do Módulo de Perfil do Utilizador & Carteira (`web-portal/components/UserProfileSection.tsx`)**:
+  - Nova aba **"8. Perfil & Carteira"** adicionada ao cabeçalho principal e rotas do portal web.
+  - **Dados Cadastrais & KYC:** Exibição do ID Mãe Kesh (`KSH-...`), username, email, telefone, BI, data de nascimento e botão para edição/salvamento com feedback em tempo real.
+  - **Carteira Digital Kesh:** Exibição do saldo em Meticais (`XX.XX MT`) e em centavos atómicos (`int64`), ID da carteira e tipo de titularidade.
+  - **Segurança & PIN USSD:** Gestão do PIN USSD de 4 dígitos (com mascaramento e validação numérica), formulário de alteração de senha web com verificação de força, toggle de 2FA/MFA e status de proteção contra ataques de força bruta.
+  - **Dev Persona Switcher:** Alternador rápido com 1 clique entre `SUPER_ADMIN (dev)`, `MERCHANT_ADMIN (Elephant Bet)`, `AGENT_POS (Maxixe)` e `CONSUMER (Carlos Matsinhe)`, agilizando os testes de aceitação no ambiente de desenvolvimento local.
+- [x] **Fechamento Contábil em Partidas Dobradas (`backend/internal/voucher/service.go`)**:
+  - Atendimento à recomendação **ACC-01** da Auditoria FinTech:
+  - No método `RedeemVoucher`, a carteira de custódia central (`SYSTEM_ESCROW`) é formalmente debitada pelo valor de face do voucher (`AmountCents`) via `SELECT ... FOR UPDATE`.
+  - A carteira do comerciante é creditada pelo valor líquido (`NetCreditedCents`).
+  - A carteira de receita operacional da FixIT (`SYSTEM_REVENUE`) é creditada com o montante das taxas de serviço (`FeeCents`).
+  - Balanço contábil rigoroso: $\Delta \text{Escrow} = \Delta \text{Merchant} + \Delta \text{Revenue}$.
+- [x] **Eliminação de Corrida de Concorrência em Checkout Sessions (`backend/internal/voucher/checkout.go`)**:
+  - Substituição do `SELECT ... FOR UPDATE` fora de transação por transição de estado atómica `UPDATE checkout_sessions SET status = 'PROCESSING' WHERE session_token = $1 AND status = 'PENDING' AND expires_at > NOW() RETURNING ...`.
+  - Reversão segura para `PENDING` caso o resgate falhe por saldo insuficiente ou PIN inválido, garantindo consistência contra requisições concorrentes simultâneas.
+- [x] **Calibração de Timeouts FinTech (`backend/cmd/server/main.go`)**:
+  - Middleware de timeout do Chi calibrado para `20s`.
+  - Servidor HTTP configurado com `WriteTimeout: 30s` e `IdleTimeout: 120s`, prevenindo quebras de socket TCP e permitindo respostas HTTP 504 limpas.
+
+
+
+
+---
+
+## 7. Aprimoramento da Experiência do Utilizador, POS Online e Antifraude
+
+### [2026-10-29 16:30 - 17:00] — Agente Arquiteto Principal & Engenheiro FinTech
+- [x] **Exibição do Saldo Anterior e Detalhes no Split/Troco**:
+  - Tanto no backend (`backend/internal/voucher/service.go`) quanto no simulador de split independente (`web-portal/components/IndependentSplitSection.tsx`) e USSD (`backend/internal/ussd/gateway.go`), agora é exibido com clareza o histórico do saldo:
+    - Saldo Anterior do KeshPin (ex: 100.00 MT)
+    - Valor Consumido pelo serviço (ex: 50.00 MT)
+    - Novo KeshPin gerado e enviado por SMS com o saldo de troco remanescente (ex: 50.00 MT)
+    - Mensagem padronizada: *"Usaste 50.00 MT e o teu novo KeshPin é de 50.00 MT"*.
+  - Mensagens de erro amigáveis para estados de voucher:
+    - Voucher `SPLIT`: *"Este KeshPin já foi utilizado para troco anteriormente e um novo PIN foi gerado. Por favor, utilize o novo KeshPin gerado."*
+    - Voucher `REDEEMED`: *"Este KeshPin já foi totalmente resgatado e possui saldo zero (0.00 MT)."*
+    - Voucher `CANCELLED`: *"Este KeshPin foi cancelado ou bloqueado para sua segurança."*
+- [x] **Dev Persona Switcher na Tela de Login (`web-portal/components/AuthLoginScreen.tsx`)**:
+  - O alternador rápido de personas foi movido para o topo da tela de login, permitindo alternar e iniciar sessão com 1 clique diretamente entre os 4 perfis do sistema:
+    1. `SUPER_ADMIN` (`dev` - Grupo FixIT)
+    2. `MERCHANT_ADMIN` (`dev@elephantbet.co.mz` - Casa de Apostas)
+    3. `AGENT_POS` (`agente.maxixe@keshvoucher.co.mz` - Banca Maxixe)
+    4. `CONSUMER` (`Carlos Matsinhe / +258841234567` - Consumidor Kesh)
+  - Endpoint `POST /api/v1/auth/switch-persona` exposto publicamente no backend sem necessidade de token prévio para testes de desenvolvimento.
+- [x] **Ativação Web de Contas USSD (*777#) (`web-portal/components/AuthLoginScreen.tsx` & Backend)**:
+  - Criada aba dedicada **"Ativar USSD Web"** na tela de login.
+  - Permite que utilizadores que criaram a sua conta via USSD (*777#) usando apenas telemóvel, Código Mãe e PIN de 4 dígitos ativem o acesso ao portal web:
+    - Introduzem o Telefone ou Código Mãe (`KSH-CUST-...`).
+    - Validam o PIN USSD de 4 dígitos (verificado via SHA-256 no banco).
+    - Definem a sua nova palavra-passe web (mínimo 8 caracteres, hash Bcrypt).
+    - Endpoint `POST /api/v1/auth/ussd-activate` emite a sessão JWT e loga o utilizador instantaneamente.
+- [x] **Simulador USSD com Teclado Alfanumérico Real e Opção 0 (Voltar)**:
+  - Adicionadas letras tradicionais aos botões numéricos (`1 .,`, `2 abc`, `3 def`, `4 ghi`, `5 jkl`, `6 mno`, `7 pqrs`, `8 tuv`, `9 wxyz`, `* +`, `0 ␣`, `# ⇧`).
+  - Implementada a navegação hierárquica com `0. Voltar` em todos os sub-menus sem derrubar a chamada USSD.
+  - Reestruturada a opção **`6. Minha Karteira`**:
+    - `1. Verificar KeshPin`: Validação real de Luhn + busca por `pin_hash` na base de dados, informando se o PIN está Ativo, Saldo Inicial e Saldo Atual remanescente em MT.
+    - `2. Meu Saldo`: Consulta ao saldo real da carteira do utilizador e Código Mãe.
+    - `3. Recarregar Carteira com KeshPin`: Resgate e depósito direto do saldo de um KeshPin para a carteira digital.
+- [x] **Terminal POS com Recarga Direta na Carteira (`web-portal/components/AgentPOSTerminal.tsx` & Backend)**:
+  - Adicionado o modo **"2. Recarga Direta"** no Terminal POS do Agente.
+  - Permite aos agentes debitar o seu float e creditar instantaneamente a carteira digital de clientes pelo Código Mãe ou Telefone.
+  - Endpoint `POST /api/v1/pos/direct-topup` implementado com bloqueio pessimista `SELECT ... FOR UPDATE` no agente e cliente, emitindo lançamento no livro-razão `AGENT_DIRECT_RECHARGE`.
+  - Geração de talão térmico específico de Comprovativo de Recarga Direta.
+- [x] **Navegação Filtrada por Perfil de Acesso (`web-portal/components/Header.tsx`)**:
+  - `SUPER_ADMIN`: Acesso total às 8 abas (`Backoffice`, `Dev Portal`, `POS`, `Split`, `VAS`, `Arcade`, `USSD`, `Perfil`).
+  - `MERCHANT_ADMIN`: Acesso a `Dev Portal`, `Split & Troco`, `USSD (*777#)` e `Perfil & Carteira`.
+  - `AGENT_POS`: Acesso a `Terminal POS`, `Split & Troco`, `Recargas VAS`, `USSD (*777#)` e `Perfil & Carteira`.
+  - `CONSUMER`: Acesso a `Split & Troco`, `Recargas VAS`, `Kesh Arcade`, `USSD (*777#)` e `Perfil & Carteira`.
+- [x] **Padronização Monetária para 'MT'**:
+  - Substituição de todas as menções de `MZN` por `MT` na interface do utilizador em todos os componentes frontend (`Header`, `AgentPOSTerminal`, `IndependentSplitSection`, `UserProfileSection`, `USSDSimulator`, `AuthLoginScreen`).
+- [x] **Regra Antifraude KYC no Perfil (`web-portal/components/UserProfileSection.tsx` & Backend)**:
+  - Nome Completo e Documento de Identificação (BI/NUIT) são estritamente de leitura apenas para utilizadores comuns (`CONSUMER`, `AGENT_POS`, `MERCHANT_ADMIN`).
+  - Apenas o `SUPER_ADMIN` possui autorização para alterar estes campos cadastrais, prevenindo fraudes de usurpação de identidade e lavagem de capitais.
+
+
+---
+
+## 8. Modernização do Layout FinTech & Orquestração Multi-Agente Front-end
+
+### [2026-10-29 18:30 - 19:15] — Orquestrador de Engenharia Front-end & 3 Especialistas Técnicos
+**Objetivo:** Replicar fielmente o design system e a experiência visual do template localizado em `template/react_user_app`, integrando-o ao portal web oficial do **KeshVoucher** (`web-portal/`) sem quebrar quaisquer rotas, hooks, autenticação persistente, integridade de sessões ou regras de negócio existentes.
+
+#### 1. Atuação do Agente 1 (UI Extractor & React Specialist):
+- [x] **Mapeamento do Design System do Template (`template/react_user_app`)**:
+  - Extração dos tokens de cores e variáveis CSS: `--user-primary-color: #7445ff`, `--text-color: #2d2d2d`, `--paragraph-color: rgba(45,45,45,0.6)`, `--border-color: rgba(45,45,45,0.1)`, `--bg-one: #f5f7f9`.
+  - Extração do gradiente de identidade do cartão: `.user-card-gradient { background: linear-gradient(90deg, #7445ff 42.69%, #462999 100%); }`.
+  - Extração e adaptação das badges de status e botões de ação para compatibilidade com Tailwind CSS v3 e classes utilitárias no ambiente do projeto.
+- [x] **Modularização dos Componentes de Apresentação Puros (`web-portal/components/layout/`)**:
+  - `web-portal/components/layout/DashboardSidebar.tsx`: Barra lateral com largura de 288px, cabeçalho de marca com logotipo KeshVoucher, navegação agrupada em seções semânticas (*Plataforma & Finanças*, *Serviços & Entretenimento*, *Conta & Segurança*), botões de estado ativo com indicador e badges, e rodapé de perfil rápido com encerramento de sessão.
+  - `web-portal/components/layout/DashboardHeader.tsx`: Cabeçalho superior moderno (80px) com desfoque de fundo (`backdrop-blur-md`), títulos dinâmicos por aba, pill de saldo em tempo real (`XX.XX MT`), atalho para o Centro de Auditoria & Segurança e menu de perfil.
+  - `web-portal/components/layout/UserCard.tsx`: Banner executivo com gradiente de alta fidelidade, saudação contextual, Código Mãe (`KSH-CUST-...`) com botão de cópia instantânea para a área de transferência, exibição de saldo e 4 atalhos rápidos (*Split/Troco*, *Recargas VAS*, *Terminal POS / Kesh Arcade*, *Minha Carteira*).
+  - `web-portal/components/layout/UserDropdown.tsx`: Menu suspenso acessível a partir do avatar com fechamento ao clicar fora (*click-outside*), resumo cadastral, badge de papel (*role*) e rotas de segurança.
+  - `web-portal/components/layout/DashboardLayout.tsx`: Envoltório principal responsável pela estrutura responsiva, suporte a drawer mobile com *backdrop blur* e área de conteúdo principal.
+
+#### 2. Atuação do Agente 2 (Next.js & Routing Specialist):
+- [x] **Preservação da Estrutura App Router & Compatibilidade de Ambiente**:
+  - Garantida a estrita separação de componentes com a diretiva `'use client'` em componentes interativos e preservação de metadados no `app/layout.tsx`.
+  - Configurado o arquivo `web-portal/tailwind.config.js` estendendo a paleta de cores (`user-primary`, `user-text`, `user-bg-one`, `user-border`, etc.) para suporte nativo às classes do template.
+  - Atualizado `web-portal/app/globals.css` com o gradiente `.user-card-gradient`, estilização de scrollbars e cores base fintech.
+  - Reformulado o ficheiro raiz `web-portal/app/page.tsx` para renderizar o layout moderno `DashboardLayout` e o `UserCard`, preservando a alternância suave e sem recarga entre todos os 8 módulos de negócio:
+    1. `BackofficeFixIT`
+    2. `DeveloperPortal`
+    3. `AgentPOSTerminal`
+    4. `IndependentSplitSection`
+    5. `VASServices`
+    6. `KeshArcade`
+    7. `USSDSimulator`
+    8. `UserProfileSection`
+  - Proteção contra acessos não autorizados: o ecrã de login `AuthLoginScreen` permanece ativo e seguro quando o utilizador não possui sessão.
+
+#### 3. Atuação do Agente 3 (TypeScript & Integration Specialist):
+- [x] **Conexão de Estado, Hooks e Chamadas de API**:
+  - Integração sem perdas com `AuthContext.tsx` (`user`, `balanceCents`, `logout`, `token`, `refreshProfile`).
+  - Associação das permissões de papel (`SUPER_ADMIN`, `MERCHANT_ADMIN`, `AGENT_POS`, `CONSUMER`) diretamente aos itens visíveis da nova barra lateral.
+  - Integração do modal de auditoria de segurança (`SecurityAuditModal.tsx`) acessível diretamente pelo novo cabeçalho e pelo dropdown de perfil.
+  - Verificação rigorosa de padronização monetária: confirmação de zero menções a `MZN` nos componentes frontend, utilizando exclusivamente `MT` como exigido pela diretriz de interface.
+- [x] **Validação Estrita de Tipagem TypeScript (`tsc`)**:
+  - Definição de interfaces completas (`DashboardLayoutProps`, `DashboardSidebarProps`, `DashboardHeaderProps`, `UserCardProps`, `UserDropdownProps`).
+  - Execução de checagem com o compilador TypeScript:
+    ```
+    node node_modules/typescript/bin/tsc --noEmit
+    => TSC_SUCCESS (0 erros encontrados)
+    ```
+- [x] **Conformidade Legal & Licenciamento**:
+  - Todos os ficheiros criados e atualizados contêm rigorosamente no topo o cabeçalho oficial de copyright do Grupo FixIT, Limitada.
+
+
+---
+
+## 9. Curadoria de Skills, Auditoria Multi-Agente P0/P1 & Cash-In / Top-Up Completo
+
+### [2026-12-23] — Orquestrador Principal + 3 Agentes Especialistas (FinTech, Vouchers, Full-Stack Security)
+- [x] **Curadoria e Organização da Pasta `skills/`**:
+  - Extraídos **22 skills únicos** de `skills/claude-skills-main` para `skills/`.
+  - Mantidos **80 skills** alinhados com FinTech, pagamentos, ledger, Go, PostgreSQL, Redis, segurança, Next.js/TS e QA.
+  - Removidos **3.762** itens/pastas irrelevantes (incluindo `skills/claude-skills-main`).
+- [x] **Auditoria Técnica Completa por 3 Agentes Read-Only**:
+  - Relatórios consolidados de: `FinTech Payments Auditor`, `Voucher Systems Auditor` e `Full-Stack Security Architect`.
+- [x] **Blindagem P0 de Segurança & Auth (`backend/internal/auth/`, `config/`, `main.go`)**:
+  - Removidos backdoors estáticos `demo_agent_token`, `demo_admin_token`, `test_signature_bypass_for_dev` e fallback de assinatura para `voucherSecretKey`.
+  - `PartnerSDKAuthMiddleware` com `http.MaxBytesReader` (1 MB) e timeout no update assíncrono de `last_used_at`.
+  - `UserAuthMiddleware` valida `revoked_at IS NULL` e `expires_at` em `user_sessions`.
+  - Whitelist estrita de papéis em `RegisterUser` (previne escalação de privilégio para `SUPER_ADMIN`).
+  - `ChangePassword` exige `oldPassword` obrigatório quando o utilizador já possui senha.
+  - `switch-persona` restrito a `SERVER_ENV=development`; seeds de demonstração desativados em produção; fail-fast para segredos default em produção (`config.go`).
+  - RBAC adicionado com `RequireRole` em `/admin/*`, `PUT /fees/{provider}`, `POST /vouchers/cancel` e `POST /vouchers/{serial}/freeze|unfreeze`.
+  - CORS restrito a `cfg.AllowedOrigins`, `ReadHeaderTimeout: 5s`, helper `writeJSONError` e middleware `RateLimit` via Redis.
+- [x] **Integridade do Livro-Razão (Partidas Dobradas) & Idempotência (`backend/internal/voucher/`, `depositcode/`, `fees/`)**:
+  - `fees.go` refatorado para **basis points inteiros (`int64`)** com arredondamento *half-up* (zero `float64`). Adicionados testes unitários em `backend/internal/fees/fees_test.go`.
+  - `IssueVoucher`: credita `SYSTEM_ESCROW`, valida `VoucherType`, limita `ExpiresInDays` (máx. 3650) e usa lock atómico Redis `SET NX EX`.
+  - `RedeemVoucher`: removeu `GREATEST(..., 0)`, regista linha própria `FEE_REVENUE` para `SYSTEM_REVENUE`, preserva `issued_by_wallet_id` e `expires_at` no voucher de troco, checa todos os erros SQL e retorna mensagens amigáveis para todos os estados (`SPLIT`, `REDEEMED`, `CANCELLED`, `FROZEN`, `EXPIRED`).
+  - `CancelVoucher`: debita `SYSTEM_ESCROW`, credita emissora e checa todos os erros SQL.
+  - `SplitVoucherIndependent` & `DepositVoucherToWallet`: verificam `FROZEN`, fazem commit de `EXPIRED`, herdam `expires_at` no split e checam erros de ledger.
+  - `TransferWalletFunds` (TxovaKesh SMS PIN): credita `SYSTEM_ESCROW` e elimina auto-transferência no ledger.
+  - `FulfillDepositCode`: faz commit de `EXPIRED`, persiste `credential_id`, credita `SYSTEM_ESCROW` e evita webhook com UUID inválido `"system_partner"`.
+  - `checkout.go`: persiste `redeemed_voucher_id` e `change_voucher_id` na conclusão da sessão.
+  - Novos métodos: `FreezeVoucher`, `ExpireStaleRecords` + worker periódico de expiração (5 min) no `main.go`.
+- [x] **Fluxo Completo de Cash-In / Top-Up, Reconciliação & Extrato (`backend/internal/topup/service.go`, `migrations.go`, `web-portal/`)**:
+  - Novas tabelas em `migrations.go`: `topup_orders` e `settlement_batches`, além de constraints `CHECK` adicionais e índices de performance/expiração.
+  - Novos endpoints autenticados:
+    - `POST /api/v1/wallet/topup/voucher` (KeshPin → Carteira)
+    - `POST /api/v1/wallet/topup/initiate` (M-Pesa/e-Mola/mKesh/SIMOrede com `X-Idempotency-Key`)
+    - `POST /api/v1/wallet/topup/{id}/confirm` (confirmação atómica e idempotente em partidas dobradas)
+    - `GET /api/v1/wallet/topups` e `GET /api/v1/wallet/transactions` (histórico e extrato do utilizador)
+    - `GET /api/v1/admin/reconciliation` (balanço `SYSTEM_ESCROW` vs vouchers ativos vs `SYSTEM_REVENUE`)
+    - `POST /api/v1/admin/agents/float-topup` (`AGENT_FLOAT_TOPUP`)
+  - Novo componente UI [`WalletCashInSection.tsx`](file:///c:/Users/NAXASERVE/Grupo%20FixIT/KeshVoucher/web-portal/components/WalletCashInSection.tsx) + helper [`lib/api.ts`](file:///c:/Users/NAXASERVE/Grupo%20FixIT/KeshVoucher/web-portal/lib/api.ts) (`NEXT_PUBLIC_API_URL`) integrado na barra lateral e no `app/page.tsx`.
+- [x] **Alinhamento da SDK Oficial (`sdk-js/src/`)**:
+  - `server.ts`: assinatura HMAC-SHA256 corrigida para usar `new URL(url).pathname` (`/api/v1/sdk/...`).
+  - `widget.ts`: removido bypass `test_signature_bypass_for_dev` e chave demo hardcoded; agora consome `/checkout/pay` com `sessionToken`.
+
+
+---
+
+## 10. Sprint A & Sprint B Simultâneos (3 Agentes) — Hardening P0, Merge, Refund, Void/Reprint & Settlement D+1
+
+### [2026-12-23] — Orquestrador Principal + 3 Agentes Especialistas (Execução Paralela com Propriedade Exclusiva de Ficheiros)
+- [x] **Benchmark de Mercado de Vouchers**:
+  - Estudo comparativo de **1Voucher (Flash)**, **OTT Voucher**, **Blu Voucher**, **Kazang/EasyLoad**, **Paysafecard**, **Neosurf** e **Flexepin** adaptado ao mercado moçambicano.
+- [x] **Agent 1 — Backend Security & Voucher Lifecycle (`auth/service.go`, `voucher/merge_refund.go`, `ussd/gateway.go`, `webhooks/dispatcher.go`)**:
+  - `auth.VerifyUSSDPin`: migração de `ussd_pin_hash` para **bcrypt** com fallback legado SHA-256 em tempo constante e migração transparente ao ativar conta USSD.
+  - `voucher/merge_refund.go`: implementados `MergeVouchers` (2–10 PINs com Luhn, ordenação e herança de `expires_at`), `RefundVoucher` (`NEW_VOUCHER` | `CREDIT_CUSTOMER_WALLET`, proteção contra over-refund), `VoidAgentVoucher` (janela de 30 min para erro de emissão no POS) e `ReprintAgentVoucher` (reimpressão auditada sem gerar novo PIN).
+  - `ussd/gateway.go`: opções `3` (Mobile Money B2C) e `4` (Credelec EDM) agora executam resgate atómico real via `voucherService.RedeemVoucher` (eliminando stubs).
+  - `webhooks/dispatcher.go`: adicionado `sync.WaitGroup` (`Wait()`) para graceful shutdown e `StartRetryWorker(ctx)` (polling a cada 30s, promoção a `DEAD_LETTER` após 6 tentativas).
+- [x] **Agent 2 — Backend API, RBAC & Settlement (`topup/settlement.go`, `cmd/server/main.go`)**:
+  - `topup/settlement.go`: implementados `RunDailySettlement` (agregação diária idempotente em `settlement_batches`) e `ListSettlementBatches`.
+  - `RateLimit` ativado via Redis em `/auth/login`, `/auth/ussd-activate`, `/vouchers/redeem`, `/checkout/pay` e `/vouchers/split-independent`.
+  - RBAC aplicado em `PUT /arcade/prizes`, `/pos/*`, `/deposit-codes/fulfill`; resgate real do KeshPin ligado em `POST /api/v1/vas/bundles/purchase`.
+  - Novas rotas: `POST /api/v1/vouchers/merge`, `POST /api/v1/sdk/vouchers/refund`, `POST /api/v1/pos/void`, `GET /api/v1/pos/reprint/{serial}`, `POST /api/v1/admin/settlement/run` e `GET /api/v1/admin/settlements`.
+  - `webhookDisp.StartRetryWorker(ctx)` no arranque e `webhookDisp.Wait()` no graceful shutdown.
+- [x] **Agent 3 — Frontend API Standardization & Merge UI (`web-portal/`)**:
+  - Migradas **40 URLs hardcoded (`http://localhost:8080`)** em 11 componentes para `API_BASE_URL` (`lib/api.ts`), e removidos 2 `test_signature_bypass_for_dev` em `BettingSimulator.tsx` (0 restantes).
+  - Adicionada aba **"Combinar (Merge) Vários KeshPins"** em `WalletCashInSection.tsx` (2–5 PINs, destino Carteira ou Novo KeshPin, `X-Idempotency-Key`, valores em `MT`).
+  - `tsc --noEmit` no `web-portal/` passou com **0 erros**.
+- [x] **Alinhamento de Constraint SQL**:
+  - Adicionados `'VOUCHER_MERGE'` e `'VOUCHER_MERGE_TO_WALLET'` em `ledger_transactions_tx_type_check` em `migrations.go` e `Database Model.md`.
+
+
+---
+
+## 11. Histórico com Finalidade, Pagamento Minimalista em Loja (QR/Token) & Recargas por Revendedor
+
+### [2026-12-23] — Orquestrador Principal
+- [x] **Finalidade do Uso no Histórico (`ledger_transactions.purpose`)**:
+  - Coluna `purpose TEXT DEFAULT ''` adicionada em `migrations.go`.
+  - `topup.ListWalletTransactions` agora retorna `purpose` (fallback para `external_reference`/`tx_type`).
+  - `WalletCashInSection.tsx` exibe a finalidade em destaque no **Extrato da Carteira (Livro-Razão)**.
+- [x] **Tela Minimalista de Pagamento em Loja (QR / Token de 6 Dígitos)**:
+  - Tabela `payment_tokens` criada em `migrations.go` + serviço [`topup/storepay.go`](file:///c:/Users/NAXASERVE/Grupo%20FixIT/KeshVoucher/backend/internal/topup/storepay.go).
+  - Novos endpoints: `POST /api/v1/store-pay/create` (suporta `WALLET` e `VOUCHER` com Split/Troco automático), `GET /api/v1/store-pay/{code}` (polling ao vivo), `POST /api/v1/store-pay/consume` e `GET /api/v1/store-pay/recent` (`MERCHANT_ADMIN`, `AGENT_POS`, `SUPER_ADMIN`).
+  - Novo componente [`StorePaymentSection.tsx`](file:///c:/Users/NAXASERVE/Grupo%20FixIT/KeshVoucher/web-portal/components/StorePaymentSection.tsx) com QR Code SVG inline (zero dependências externas), token de 6 dígitos, estado ao vivo (`Aguardando loja` → `PAGO`), troco gerado quando aplicável e **banner verde *"Saldo Adicionado!"*** na tela do comerciante/loja.
+- [x] **Recarga Direta por Revendedores Autorizados (`POST /api/v1/merchant/topup`)**:
+  - `MerchantDirectTopup` permite a `MERCHANT_ADMIN`, `AGENT_POS` e `SUPER_ADMIN` recarregar contas de **Clientes (`CONSUMER`)**, **Outros Agentes (`AGENT`)** e **Lojas/Comerciantes (`MERCHANT`)** com `X-Idempotency-Key`, finalidade registada e `tx_type = 'MERCHANT_TOPUP_PARTNER'`.
+  - Nova aba **`Pagar / Loja (QR)`** integrada na barra lateral, cabeçalho e `app/page.tsx`.
+
+
+---
+
+## 12. Melhorias de Resiliência, Arquitetura & Diferenciais Competitivos (Pós-MVP)
+
+### [2026-12-23] — Orquestrador Principal + 2 Agentes Especialistas (Execução Paralela)
+- [x] **Endurecimento SQL & Novas Tabelas (`backend/internal/database/migrations.go`)**:
+  - Foreign keys `api_credentials(wallet_id)`, `webhook_deliveries(credential_id)` e `checkout_sessions(credential_id)` migradas de `ON DELETE CASCADE` para `ON DELETE RESTRICT` via bloco idempotente.
+  - Novas colunas: `vouchers.locked_merchant_wallet_id`, `vouchers.allowed_category`, `vouchers.batch_id`, `wallets.parent_wallet_id` e `wallets.commission_bps`.
+  - Novas tabelas: `voucher_holds` (Two-Phase Commit 2PC) e `voucher_batches` (Batch Minting AES-256-GCM).
+  - Adicionados `'SUBAGENT_FLOAT_TRANSFER'` e `'BATCH_VOUCHER_ISSUE'` em `ledger_transactions_tx_type_check`.
+- [x] **Motor Enterprise de Vouchers (`backend/internal/voucher/enterprise.go`)**:
+  - **Auto-Lock (3 tentativas falhadas):** `RecordFailedPinAttempt` / `IsPinAttemptLocked` via Redis (bloqueio de 15 min, padrão Paysafecard).
+  - **Two-Phase Commit (2PC):** `HoldVoucher`, `CommitHold` e `ReleaseHold` com `FOR UPDATE NOWAIT` e suporte a Split/Troco.
+  - **Batch Minting:** `BatchIssueVouchers` (até 500 por pedido síncrono, CSV encriptado em **AES-256-GCM**) e `GetBatchStatus`.
+  - **Vouchers Merchant-Locked / Category-Locked:** `IssueMerchantLockedVoucher` (ideal para ONGs, campanhas e vale-alimentação).
+  - **Hierarquia Master-Agente → Sub-Agente:** `TransferSubAgentFloat` com ordenação determinística de UUIDs, `FOR UPDATE NOWAIT` e comissão inteira em basis points (`int64`).
+  - **Alertas de Expiração:** `GetExpiringVouchersForAlert` (vouchers `ACTIVE` a expirar em `daysAhead` dias).
+- [x] **DLQ Replay Console (`backend/internal/webhooks/dispatcher.go`)**:
+  - `ListDeadLetterWebhooks` e `ReplayDeadLetterWebhook` (reset de estado para reprocessamento automático pelo retry worker).
+- [x] **Rotas API & Painel `Operações Pro` (`cmd/server/main.go`, `web-portal/components/EnterpriseOpsSection.tsx`)**:
+  - Rotas SDK 2PC (`/sdk/vouchers/hold`, `/commit`, `/release`), Batch Minting (`/sdk/vouchers/batch-issue`, `/sdk/vouchers/batches/{id}`, `/admin/batches/issue`), DLQ Replay (`/admin/webhooks/dlq`, `/admin/webhooks/{id}/replay`), Alertas (`/admin/vouchers/expiring`), Sub-Agentes (`/agent/sub-agents/float-transfer`) e Merchant-Locked (`/vouchers/issue-locked`).
+  - Nova aba **`Operações Pro`** (`EnterpriseOpsSection.tsx`) com DLQ Replay, Batch Minting, Sub-Agentes Float, Vouchers Merchant-Locked, partilha via **WhatsApp (`https://wa.me/...`)** e lista de vouchers a expirar.
+  - `tsc --noEmit` no `web-portal/` passou com **0 erros**.
+
+
+---
+
+## 13. Conformidade AML/KYC por Tier, Cobertura de Testes & Redesign Completo da UI KeshVoucher
+
+### [2026-12-23] — Orquestrador Principal + 3 Agentes Especialistas (Execução Paralela)
+- [x] **Módulo AML/KYC Tiers (`backend/internal/compliance/limits.go`)**:
+  - `TIER_0` (Anónimo / Cash-to-Voucher: 2.500 MT/tx, 5.000 MT/dia, 15.000 MT/mês), `TIER_1` (Telefone + PIN USSD: 10.000 MT/tx, 25.000 MT/dia, 100.000 MT/mês) e `TIER_2` (BI/NUIT / Agente / Merchant: 100.000 MT/tx, 500.000 MT/dia, 2.000.000 MT/mês).
+  - `ResolveUserTier`, `ValidateTxAmount` (com proteção contra overflow inteiro) e constante `AntiPhishingNotice`.
+  - Novo endpoint público `GET /api/v1/compliance/tiers` e `/health` atualizado para `2.0.0-production-ready`.
+- [x] **Expansão da Cobertura de Testes Unitários Go**:
+  - `backend/internal/compliance/limits_test.go` — PASS.
+  - `backend/internal/auth/service_test.go` (`VerifyUSSDPin` bcrypt + SHA-256 legado + casos inválidos) — PASS.
+  - `backend/internal/voucher/enterprise_test.go` (Luhn, HMAC-SHA256 e roundtrip AES-256-GCM) — PASS.
+- [x] **Redesign Visual Completo do `web-portal/` (Identidade Oficial KeshVoucher)**:
+  - Nova paleta **Deep Emerald (`#059669`) / Forest (`#064e3b`) / Amber Gold (`#f59e0b`) / Slate-950** em `globals.css` (`.kesh-card-gradient`, `.kesh-voucher-ticket`, `.kesh-surface`).
+  - `DashboardSidebar.tsx` (`w-[272px]`, 4 secções claras: *Carteira & Pagamentos*, *Serviços & Comunidade*, *Operações & Rede*, *Conta*).
+  - `DashboardHeader.tsx` (`h-[72px]`, saldo ao vivo em `MT`, botão de Segurança com escudo âmbar).
+  - `UserCard.tsx` (Cartão Digital Executivo KeshVoucher com saldo, Código Mãe e 4 atalhos rápidos).
+  - `UserDropdown.tsx` e `DashboardLayout.tsx` (alinhamento total da paleta + aviso anti-phishing no rodapé).
+  - `tsc --noEmit` no `web-portal/` passou com **0 erros**.
+
+
+---
+
+## 14. Arquitetura dos 8 Pilares — Breakage, Status Checker, Gift Vouchers, Cash-Out, Payment Links, IVA 16% & Maker-Checker
+
+### [2026-12-23] — Orquestrador Principal + 3 Agentes Especialistas (Execução Paralela)
+- [x] **Base de Dados (`backend/internal/database/migrations.go`)**:
+  - Adicionados `'BREAKAGE_REVENUE'`, `'WALLET_CASHOUT'` e `'SUPPLIER_PAYMENT'` em `ledger_transactions_tx_type_check`.
+  - Novas tabelas: `payment_links` e `maker_checker_requests` (+ índices dedicados).
+- [x] **Fiscalidade IVA Moçambique 16% (`backend/internal/compliance/tax.go`, `tax_test.go`)**:
+  - `MozambiqueVATBps = 1600` e `CalculateVATInclusive(grossFeeCents)` em aritmética inteira exata (`baseCents + vatCents == grossFeeCents`) com testes PASS.
+- [x] **Status Checker, Gift Vouchers & Breakage (`backend/internal/voucher/pillars.go`)**:
+  - `CheckVoucherStatus`: verificação pública com Luhn e auto-lock Redis **sem consumir o PIN**.
+  - `IssueGiftVoucher`: emissão `GIFT_CARD` com mensagem personalizada e link `https://wa.me/...` contendo aviso anti-phishing.
+  - `RecognizeBreakage`: apuramento contabilístico atómico de vouchers `EXPIRED` com saldo > 0 para `SYSTEM_REVENUE` (`BREAKAGE_REVENUE`).
+- [x] **Cash-Out, Payment Links & Maker-Checker 4-Olhos (`backend/internal/topup/pillars.go`, `cmd/server/main.go`)**:
+  - `WalletCashOut` (taxa B2C inteira + IVA 16% incluído + `WALLET_CASHOUT` & `FEE_REVENUE`).
+  - `CreatePaymentLink`, `GetPaymentLink`, `PayPaymentLink` (locks ordenados, `FOR UPDATE NOWAIT`).
+  - `CreateMakerCheckerRequest`, `ListMakerCheckerRequests`, `DecideMakerCheckerRequest` (dupla aprovação estrita `checkerUserID != makerUserID`).
+  - 10 novas rotas ligadas em `main.go` com RBAC e `RateLimit` agressivo (10 req/min) em `/vouchers/check-status`.
+- [x] **Hub 8 Pilares UI (`web-portal/components/PillarsHubSection.tsx`)**:
+  - Nova aba **`Hub 8 Pilares`** com 5 módulos: *Verificar KeshPin*, *Gift Voucher*, *Levantar (Cash-Out)*, *Payment Links* e *Breakage & Maker-Checker*.
+  - `go build ./cmd/server/...` e `tsc --noEmit` passaram com **0 erros**.
+
+
+---
+
+## 15. KeshPay Estilo Cash App — Numpad, Código Loja/Vendedor, Aproximação Radar & Cartão Meu QR (Vendedores Informais)
+
+### [2026-12-23] — Orquestrador Principal
+- [x] **Backend (`backend/internal/topup/storepay.go`, `cmd/server/main.go`)**:
+  - `GET /api/v1/store-pay/lookup/{code}` — resolve Código Kesh / username / telefone (estilo `$cashtag`) devolvendo nome verificado, papel e telefone mascarado antes da confirmação.
+  - `POST /api/v1/store-pay/pay-code` — pagamento direto por código da Loja, Agente ou Vendedor Informal/Pessoal com `X-Idempotency-Key` e partidas dobradas.
+- [x] **Frontend & Animações (`web-portal/app/globals.css`, `components/StorePaymentSection.tsx`)**:
+  - Animações CSS leves: `kesh-radar-pulse` (aproximação/NFC), `kesh-pop-in` (recibos/badges) e `kesh-float` (QR Code).
+  - **Numpad estilo Cash App** com visor grande em `MT`, atalhos `+50 / +100 / +200 / +500 / +1000` e campo de finalidade.
+  - **3 formas de pagar:** `Código Loja` (com pré-verificação), `QR / Token 6D` (Carteira ou KeshPin com Split/troco) e `Aproximar` (radar animado com deteção de Web NFC).
+  - **Aba `Meu QR (Receber)`:** cartão pronto para vendedores informais, bancas, chapas e recebimentos pessoais com QR Code SVG, cópia de código e partilha via **WhatsApp**.
+  - Mantidos intactos `Validar Token` (`Saldo Adicionado!`) e `Recarregar` (`Clientes / Agentes / Lojas`).
+
+
+---
+
+## 16. Cartão Virtual Exclusivo KeshVoucher & Aprovação In-App (Estilo Capitec)
+
+### [2026-12-23] — Orquestrador Principal
+- [x] **Base de Dados (`backend/internal/database/migrations.go`)**:
+  - Tabelas `virtual_cards` (prefixo exclusivo `5077` com Luhn, `barcode_value` `KVC-...`, `nfc_tag`, `status` `ACTIVE`/`FROZEN`/`BLOCKED`) e `card_payment_requests` (expira em 5 min, `PENDING`/`APPROVED`/`DECLINED`/`EXPIRED`).
+  - Adicionado `'CARD_PAYMENT_APPROVED'` em `ledger_transactions_tx_type_check`.
+- [x] **Backend (`backend/internal/topup/virtual_card.go`, `cmd/server/main.go`)**:
+  - `GET /api/v1/card/me` (cria automaticamente o cartão virtual na 1ª consulta).
+  - `POST /api/v1/card/toggle-freeze` (congelar/descongelar em 1 toque).
+  - `POST /api/v1/card/request-payment` (`AGENT_POS`, `MERCHANT_ADMIN`, `SUPER_ADMIN` — aceita número do cartão, código de barras `KVC-...` ou tag NFC).
+  - `GET /api/v1/card/approvals/pending` & `POST /api/v1/card/approvals/{id}/decide` (aprovação/recusa estilo Capitec com locks ordenados `FOR UPDATE NOWAIT` e partidas dobradas).
+  - `GET /api/v1/card/requests/merchant` (monitorização em tempo real na loja).
+- [x] **Frontend (`web-portal/components/VirtualCardSection.tsx`)**:
+  - Cartão metálico **Kesh Card** (Emerald/Gold/Slate), **Código de Barras SVG**, cópia rápida, botão **Congelar Cartão**, **banner urgente de aprovação in-app (estilo Capitec)** com polling a cada 3s, e painel **Cobrar por Cartão** para Agentes/Lojas.
+  - Nova aba **`Cartão Virtual`** adicionada na barra lateral, cabeçalho e `app/page.tsx`.
+
+
+---
+
+## 17. Cartões Virtuais por Tipo de Conta, Contas Verificadas, Notificações em Tempo Real & Histórico Rastreável (Fingerprint)
+
+### [2026-12-23] — Orquestrador Principal + 3 Agentes Especialistas (Execução Paralela)
+- [x] **Base de Dados & Serviços (`backend/internal/database/migrations.go`, `topup/ecosystem.go`)**:
+  - Colunas adicionadas: `users.account_type` (`PERSONAL`/`PRO`/`BUSINESS`/`VERIFIED_BUSINESS`/`AGENT`/`ENTERPRISE`), `users.verification_badge` (`NONE`/`IDENTITY_VERIFIED`/`PRO_VERIFIED`/`BUSINESS_VERIFIED`), `users.verified_at`; `ledger_transactions.tx_fingerprint`, `channel`, `location_hint`.
+  - Nova tabela `notifications` com índice `idx_notifications_user_created`.
+  - Funções: `CreateNotification`, `ListUserNotifications`, `MarkNotificationRead`, `MarkAllNotificationsRead`, `GetAccountVerificationStatus`, `RequestAccountUpgrade`, `AdminApproveVerification` e `ListDetailedTransactions` (gera fingerprint SHA-256 determinístico `KSH-...` quando ausente em registos antigos).
+- [x] **Rotas API (`backend/cmd/server/main.go`)**:
+  - `/api/v1/notifications` (`GET /`, `POST /{id}/read`, `POST /read-all`)
+  - `/api/v1/account` (`GET /status`, `POST /upgrade-request`)
+  - `POST /api/v1/admin/verifications/{userId}/approve` (`SUPER_ADMIN`)
+  - `GET /api/v1/wallet/transactions/detailed`
+  - Notificação automática `CARD_APPROVAL` disparada em `POST /api/v1/card/request-payment`.
+- [x] **Frontend (`web-portal/`)**:
+  - **5 estilos distintos de Cartão Virtual** em `VirtualCardSection.tsx`: *Kesh Emerald* (Personal), *Kesh Pro Obsidian* (Pro), *Kesh Agente Gold* (Agente), *Kesh Business Navy* (Merchant/Business) e *Kesh Master Crown* (Admin), com **Selo de Verificado** e barra de **Upgrade de Conta / KYC**.
+  - Novo `NotificationBell.tsx` montado no `DashboardHeader.tsx` (polling 8s, badge de não lidas, marcar lida / todas).
+  - Novo `DetailedHistorySection.tsx` (aba **`Histórico & Rastreio`**): pesquisa, filtros (`Todas`/`Entradas`/`Saídas`), *Quando / Quem / Onde / Motivo / Canal*, **fingerprint SHA-256 copiável** e **Recibo Rastreável** partilhável no **WhatsApp**.
+  - `tsc --noEmit` no `web-portal/` passou com **0 erros**.

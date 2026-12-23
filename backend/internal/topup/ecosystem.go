@@ -1,0 +1,321 @@
+// Copyright (c) Grupo FixIT, Limitada. Todos os direitos reservados.
+// Software Licenciado exclusivamente para Grupo FixIT, Limitada.
+// Contacto: dev@grupofixit.co.mz | Produto: KeshVoucher (Moeda Virtual Kesh)
+
+package topup
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+type NotificationItem struct {
+	ID        string    `json:"id"`
+	UserID    string    `json:"user_id"`
+	Title     string    `json:"title"`
+	Message   string    `json:"message"`
+	Category  string    `json:"category"`
+	IsRead    bool      `json:"is_read"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type AccountVerificationStatus struct {
+	UserID            string     `json:"user_id"`
+	AccountType       string     `json:"account_type"`
+	VerificationBadge string     `json:"verification_badge"`
+	BINumber          string     `json:"bi_number"`
+	Role              string     `json:"role"`
+	VerifiedAt        *time.Time `json:"verified_at,omitempty"`
+}
+
+type DetailedTransaction struct {
+	ID                string    `json:"id"`
+	TxType            string    `json:"tx_type"`
+	Direction         string    `json:"direction"`
+	Counterparty      string    `json:"counterparty"`
+	CounterpartyRole  string    `json:"counterparty_role"`
+	Purpose           string    `json:"purpose"`
+	ExternalProvider  string    `json:"external_provider"`
+	ExternalReference string    `json:"external_reference"`
+	Channel           string    `json:"channel"`
+	LocationHint      string    `json:"location_hint"`
+	Fingerprint       string    `json:"fingerprint"`
+	AmountCents       int64     `json:"amount_cents"`
+	FeeCents          int64     `json:"fee_cents"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+var allowedAccountTypes = map[string]bool{
+	"PERSONAL":          true,
+	"PRO":               true,
+	"BUSINESS":          true,
+	"VERIFIED_BUSINESS": true,
+	"AGENT":             true,
+	"ENTERPRISE":        true,
+}
+
+var allowedVerificationBadges = map[string]bool{
+	"IDENTITY_VERIFIED": true,
+	"PRO_VERIFIED":      true,
+	"BUSINESS_VERIFIED": true,
+}
+
+// CreateNotification grava uma notificação de forma best-effort (não interrompe o fluxo principal).
+func (s *TopupService) CreateNotification(ctx context.Context, userID, title, message, category string) {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(title) == "" {
+		return
+	}
+	if strings.TrimSpace(category) == "" {
+		category = "TRANSACTION"
+	}
+	_, _ = s.pool.Exec(ctx, `
+		INSERT INTO notifications (user_id, title, message, category)
+		VALUES ($1, $2, $3, $4)
+	`, userID, strings.TrimSpace(title), strings.TrimSpace(message), strings.ToUpper(strings.TrimSpace(category)))
+}
+
+// ListUserNotifications devolve as notificações recentes do utilizador e o total de não lidas.
+func (s *TopupService) ListUserNotifications(ctx context.Context, userID string, limit int) ([]NotificationItem, int, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, 0, errors.New("user_id obrigatório")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+
+	var unreadCount int
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM notifications
+		WHERE user_id = $1 AND is_read = FALSE
+	`, userID).Scan(&unreadCount); err != nil {
+		return nil, 0, fmt.Errorf("erro ao contar notificações não lidas: %w", err)
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, user_id, title, message, category, is_read, created_at
+		FROM notifications
+		WHERE user_id = $1
+		ORDER BY created_at DESC
+		LIMIT $2
+	`, userID, limit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("erro ao listar notificações: %w", err)
+	}
+	defer rows.Close()
+
+	items := make([]NotificationItem, 0)
+	for rows.Next() {
+		var n NotificationItem
+		if err := rows.Scan(&n.ID, &n.UserID, &n.Title, &n.Message, &n.Category, &n.IsRead, &n.CreatedAt); err != nil {
+			return nil, 0, err
+		}
+		items = append(items, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return items, unreadCount, nil
+}
+
+// MarkNotificationRead marca uma notificação específica como lida para o utilizador.
+func (s *TopupService) MarkNotificationRead(ctx context.Context, userID, notifID string) error {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(notifID) == "" {
+		return errors.New("user_id e notif_id são obrigatórios")
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE notifications
+		SET is_read = TRUE
+		WHERE id = $1 AND user_id = $2
+	`, notifID, userID)
+	return err
+}
+
+// MarkAllNotificationsRead marca todas as notificações do utilizador como lidas.
+func (s *TopupService) MarkAllNotificationsRead(ctx context.Context, userID string) error {
+	if strings.TrimSpace(userID) == "" {
+		return errors.New("user_id obrigatório")
+	}
+	_, err := s.pool.Exec(ctx, `
+		UPDATE notifications
+		SET is_read = TRUE
+		WHERE user_id = $1 AND is_read = FALSE
+	`, userID)
+	return err
+}
+
+// GetAccountVerificationStatus consulta o tipo de conta, selo de verificação e metadados KYC do utilizador.
+func (s *TopupService) GetAccountVerificationStatus(ctx context.Context, userID string) (*AccountVerificationStatus, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, errors.New("user_id obrigatório")
+	}
+	var st AccountVerificationStatus
+	err := s.pool.QueryRow(ctx, `
+		SELECT id,
+		       COALESCE(account_type, 'PERSONAL'),
+		       COALESCE(verification_badge, 'NONE'),
+		       COALESCE(bi_number, ''),
+		       COALESCE(role, 'CONSUMER'),
+		       verified_at
+		FROM users
+		WHERE id = $1
+	`, userID).Scan(&st.UserID, &st.AccountType, &st.VerificationBadge, &st.BINumber, &st.Role, &st.VerifiedAt)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao obter estado de verificação da conta: %w", err)
+	}
+	return &st, nil
+}
+
+// RequestAccountUpgrade regista um pedido de evolução de conta e notifica o utilizador.
+func (s *TopupService) RequestAccountUpgrade(ctx context.Context, userID, targetAccountType, biOrNuit string) (*AccountVerificationStatus, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, errors.New("user_id obrigatório")
+	}
+	target := strings.ToUpper(strings.TrimSpace(targetAccountType))
+	if !allowedAccountTypes[target] {
+		return nil, fmt.Errorf("tipo de conta inválido: %s", targetAccountType)
+	}
+
+	doc := strings.TrimSpace(biOrNuit)
+	if doc != "" {
+		_, err := s.pool.Exec(ctx, `
+			UPDATE users
+			SET bi_number = $2,
+			    updated_at = NOW()
+			WHERE id = $1
+		`, userID, doc)
+		if err != nil {
+			return nil, fmt.Errorf("erro ao atualizar documento de identificação: %w", err)
+		}
+	}
+
+	s.CreateNotification(
+		ctx,
+		userID,
+		"Pedido de Upgrade em Análise",
+		fmt.Sprintf("Recebemos o seu pedido de evolução para conta %s. A equipa de conformidade irá validar os seus dados.", target),
+		"VERIFICATION",
+	)
+
+	return s.GetAccountVerificationStatus(ctx, userID)
+}
+
+// AdminApproveVerification aprova e atribui tipo de conta e selo oficial de verificação.
+func (s *TopupService) AdminApproveVerification(ctx context.Context, targetUserID, accountType, badge string) (*AccountVerificationStatus, error) {
+	if strings.TrimSpace(targetUserID) == "" {
+		return nil, errors.New("target_user_id obrigatório")
+	}
+	accType := strings.ToUpper(strings.TrimSpace(accountType))
+	if !allowedAccountTypes[accType] {
+		return nil, fmt.Errorf("tipo de conta inválido: %s", accountType)
+	}
+	normBadge := strings.ToUpper(strings.TrimSpace(badge))
+	if !allowedVerificationBadges[normBadge] {
+		return nil, fmt.Errorf("selo de verificação inválido: %s (use IDENTITY_VERIFIED, PRO_VERIFIED ou BUSINESS_VERIFIED)", badge)
+	}
+
+	var st AccountVerificationStatus
+	err := s.pool.QueryRow(ctx, `
+		UPDATE users
+		SET account_type = $2,
+		    verification_badge = $3,
+		    verified_at = NOW(),
+		    updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, account_type, verification_badge, COALESCE(bi_number, ''), COALESCE(role, 'CONSUMER'), verified_at
+	`, targetUserID, accType, normBadge).Scan(
+		&st.UserID, &st.AccountType, &st.VerificationBadge, &st.BINumber, &st.Role, &st.VerifiedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao aprovar verificação da conta: %w", err)
+	}
+
+	s.CreateNotification(
+		ctx,
+		targetUserID,
+		"Conta Verificada com Sucesso",
+		fmt.Sprintf("A sua conta foi atualizada para %s com o selo %s.", accType, normBadge),
+		"VERIFICATION",
+	)
+
+	return &st, nil
+}
+
+func computeTxFingerprint(id, txType string, amountCents int64, createdAt time.Time) string {
+	payload := fmt.Sprintf("%s|%s|%d|%s", id, txType, amountCents, createdAt.UTC().Format(time.RFC3339Nano))
+	sum := sha256.Sum256([]byte(payload))
+	return "KSH-" + strings.ToUpper(hex.EncodeToString(sum[:]))[:16]
+}
+
+// ListDetailedTransactions devolve o histórico auditável completo com contraparte, canal, localização e fingerprint criptográfico.
+func (s *TopupService) ListDetailedTransactions(ctx context.Context, walletID string, limit int) ([]DetailedTransaction, error) {
+	if strings.TrimSpace(walletID) == "" {
+		return nil, errors.New("wallet_id obrigatório")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 50
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT lt.id,
+		       lt.tx_type,
+		       CASE WHEN lt.credit_wallet_id = $1 THEN 'CREDIT' ELSE 'DEBIT' END AS direction,
+		       CASE WHEN lt.credit_wallet_id = $1 THEN dw.owner_name ELSE cw.owner_name END AS counterparty,
+		       CASE WHEN lt.credit_wallet_id = $1 THEN dw.owner_type ELSE cw.owner_type END AS counterparty_role,
+		       COALESCE(lt.purpose, ''),
+		       COALESCE(lt.external_provider, ''),
+		       COALESCE(lt.external_reference, ''),
+		       COALESCE(lt.channel, 'WEB'),
+		       COALESCE(lt.location_hint, 'Moçambique'),
+		       COALESCE(lt.tx_fingerprint, ''),
+		       lt.amount_cents,
+		       lt.fee_cents,
+		       lt.created_at
+		FROM ledger_transactions lt
+		JOIN wallets dw ON dw.id = lt.debit_wallet_id
+		JOIN wallets cw ON cw.id = lt.credit_wallet_id
+		WHERE lt.credit_wallet_id = $1 OR lt.debit_wallet_id = $1
+		ORDER BY lt.created_at DESC
+		LIMIT $2
+	`, walletID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao listar transações detalhadas: %w", err)
+	}
+	defer rows.Close()
+
+	list := make([]DetailedTransaction, 0)
+	for rows.Next() {
+		var tx DetailedTransaction
+		if err := rows.Scan(
+			&tx.ID,
+			&tx.TxType,
+			&tx.Direction,
+			&tx.Counterparty,
+			&tx.CounterpartyRole,
+			&tx.Purpose,
+			&tx.ExternalProvider,
+			&tx.ExternalReference,
+			&tx.Channel,
+			&tx.LocationHint,
+			&tx.Fingerprint,
+			&tx.AmountCents,
+			&tx.FeeCents,
+			&tx.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(tx.Fingerprint) == "" {
+			tx.Fingerprint = computeTxFingerprint(tx.ID, tx.TxType, tx.AmountCents, tx.CreatedAt)
+		}
+		list = append(list, tx)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return list, nil
+}

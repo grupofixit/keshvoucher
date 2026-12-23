@@ -1,0 +1,1018 @@
+// Copyright (c) Grupo FixIT, Limitada. Todos os direitos reservados.
+// Software Licenciado exclusivamente para Grupo FixIT, Limitada.
+// Contacto: dev@grupofixit.co.mz | Produto: KeshVoucher (Moeda Virtual Kesh)
+
+'use client';
+
+import React, { useState, useEffect } from 'react';
+import { useAuth } from './AuthContext';
+import { API_BASE_URL } from '../lib/api';
+import {
+  User,
+  Shield,
+  Key,
+  Smartphone,
+  Wallet,
+  Lock,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  Edit3,
+  Calendar,
+  CreditCard,
+  Phone,
+  Mail,
+  ShieldCheck,
+  Building,
+  Store,
+  Check,
+  Eye,
+  EyeOff,
+  Clock,
+  LogOut,
+  Laptop,
+} from 'lucide-react';
+
+interface FullProfileData {
+  id: string;
+  username: string;
+  kesh_id: string;
+  full_name: string;
+  email: string;
+  phone_number: string;
+  role: string;
+  status: string;
+  mfa_enabled: boolean;
+  bi_number: string;
+  birth_date: string;
+  has_ussd_pin: boolean;
+  wallet_id: string;
+  wallet_balance_cents: number;
+  wallet_owner_type: string;
+  failed_login_attempts: number;
+  locked_until?: string;
+  last_login_at?: string;
+  last_login_ip?: string;
+  created_at: string;
+}
+
+export const UserProfileSection: React.FC = () => {
+  const { user, token, refreshToken, switchPersona } = useAuth();
+  const [profile, setProfile] = useState<FullProfileData | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [activeSubTab, setActiveSubTab] = useState<'profile' | 'security' | 'wallet' | 'personas'>('profile');
+
+  // Feedback States
+  const [successMsg, setSuccessMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Formulário de Edição de Perfil
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
+  const [editFullName, setEditFullName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editBI, setEditBI] = useState('');
+  const [editBirthDate, setEditBirthDate] = useState('');
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
+
+  // Formulário de Troca de Senha
+  const [oldPassword, setOldPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPw, setShowPw] = useState(false);
+  const [isSavingPassword, setIsSavingPassword] = useState(false);
+
+  // Formulário de PIN USSD
+  const [ussdPin, setUssdPin] = useState('');
+  const [confirmUssdPin, setConfirmUssdPin] = useState('');
+  const [isSavingPin, setIsSavingPin] = useState(false);
+
+  // Sessões
+  const [sessions, setSessions] = useState<any[]>([]);
+
+  // Carregar Perfil Completo
+  const fetchProfile = async () => {
+    setIsLoading(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/auth/profile`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (res.ok) {
+        const data: FullProfileData = await res.json();
+        setProfile(data);
+        setEditFullName(data.full_name || '');
+        setEditEmail(data.email || '');
+        setEditPhone(data.phone_number || '');
+        setEditBI(data.bi_number || '');
+        setEditBirthDate(data.birth_date || '');
+      } else {
+        throw new Error('Falha ao carregar perfil do backend');
+      }
+    } catch {
+      // Fallback com dados do utilizador logado no contexto
+      if (user) {
+        setProfile({
+          id: user.id,
+          username: user.username || 'dev',
+          kesh_id: user.kesh_id || 'KSH-ADM-000001',
+          full_name: user.full_name || 'Utilizador Kesh',
+          email: user.email || 'dev@grupofixit.co.mz',
+          phone_number: user.phone_number || '+258840000000',
+          role: user.role || 'SUPER_ADMIN',
+          status: user.status || 'ACTIVE',
+          mfa_enabled: user.mfa_enabled || false,
+          bi_number: '110100482910A',
+          birth_date: '1990-01-01',
+          has_ussd_pin: true,
+          wallet_id: user.wallet_id || '00000000-0000-0000-0000-000000000000',
+          wallet_balance_cents: 5000000000,
+          wallet_owner_type: 'SYSTEM_ESCROW',
+          failed_login_attempts: 0,
+          created_at: new Date().toISOString(),
+        });
+      }
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const fetchSessions = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/auth/sessions`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setSessions(data);
+      }
+    } catch {
+      // Silencioso em fallback
+    }
+  };
+
+  useEffect(() => {
+    fetchProfile();
+    fetchSessions();
+  }, [token]);
+
+  const showNotification = (msg: string, isErr = false) => {
+    if (isErr) {
+      setErrorMsg(msg);
+      setSuccessMsg('');
+    } else {
+      setSuccessMsg(msg);
+      setErrorMsg('');
+    }
+    setTimeout(() => {
+      setSuccessMsg('');
+      setErrorMsg('');
+    }, 4000);
+  };
+
+  // Salvar Alteração de Perfil
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSavingProfile(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/auth/profile`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          full_name: editFullName,
+          email: editEmail,
+          phone_number: editPhone,
+          bi_number: editBI,
+          birth_date: editBirthDate,
+        }),
+      });
+      if (res.ok) {
+        showNotification('Perfil atualizado com sucesso no KeshVoucher!');
+        setIsEditingProfile(false);
+        fetchProfile();
+      } else {
+        const err = await res.json();
+        showNotification(err.error || 'Erro ao atualizar perfil', true);
+      }
+    } catch (err: any) {
+      showNotification(err.message || 'Erro de conexão com o servidor', true);
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
+  // Alterar Senha
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword !== confirmPassword) {
+      showNotification('A confirmação de senha não coincide com a nova senha', true);
+      return;
+    }
+    if (newPassword.length < 8) {
+      showNotification('A nova senha deve ter no mínimo 8 caracteres', true);
+      return;
+    }
+
+    setIsSavingPassword(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/auth/change-password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          old_password: oldPassword,
+          new_password: newPassword,
+        }),
+      });
+      if (res.ok) {
+        showNotification('Senha alterada com sucesso!');
+        setOldPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+      } else {
+        const err = await res.json();
+        showNotification(err.error || 'Erro ao alterar senha', true);
+      }
+    } catch (err: any) {
+      showNotification(err.message || 'Erro de conexão', true);
+    } finally {
+      setIsSavingPassword(false);
+    }
+  };
+
+  // Definir PIN USSD
+  const handleSetUSSDPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (ussdPin !== confirmUssdPin) {
+      showNotification('Os PINs digitados não coincidem', true);
+      return;
+    }
+    if (ussdPin.length !== 4) {
+      showNotification('O PIN USSD deve conter exatamente 4 dígitos', true);
+      return;
+    }
+
+    setIsSavingPin(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/auth/set-ussd-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ pin: ussdPin }),
+      });
+      if (res.ok) {
+        showNotification('PIN de 4 dígitos do USSD (*777#) configurado com sucesso!');
+        setUssdPin('');
+        setConfirmUssdPin('');
+        fetchProfile();
+      } else {
+        const err = await res.json();
+        showNotification(err.error || 'Erro ao salvar PIN USSD', true);
+      }
+    } catch (err: any) {
+      showNotification(err.message || 'Erro de conexão', true);
+    } finally {
+      setIsSavingPin(false);
+    }
+  };
+
+  // Alternar MFA
+  const handleToggleMFA = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/auth/toggle-mfa`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        showNotification(`2FA / MFA ${data.mfa_enabled ? 'ativado' : 'desativado'} com sucesso!`);
+        fetchProfile();
+      }
+    } catch {
+      showNotification('Falha ao alternar MFA', true);
+    }
+  };
+
+  // Troca rápida de Persona para Ambiente Dev
+  const handleSwitchPersona = async (personaRole: string) => {
+    setIsLoading(true);
+    try {
+      await switchPersona(personaRole);
+      showNotification(`Persona alternada com sucesso para: ${personaRole}`);
+      fetchProfile();
+    } catch (err: any) {
+      showNotification(err.message || 'Erro ao alternar persona', true);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const getRoleBadge = (role?: string) => {
+    switch (role) {
+      case 'SUPER_ADMIN':
+        return { label: 'Super Administrador FixIT', color: 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40', icon: ShieldCheck };
+      case 'MERCHANT_ADMIN':
+        return { label: 'Comerciante / Casa de Apostas', color: 'bg-purple-500/20 text-purple-400 border-purple-500/40', icon: Building };
+      case 'AGENT_POS':
+        return { label: 'Agente POS Autorizado', color: 'bg-amber-500/20 text-amber-400 border-amber-500/40', icon: Store };
+      case 'CONSUMER':
+      default:
+        return { label: 'Consumidor Kesh Individual', color: 'bg-blue-500/20 text-blue-400 border-blue-500/40', icon: User };
+    }
+  };
+
+  const roleInfo = getRoleBadge(profile?.role);
+  const RoleIcon = roleInfo.icon;
+
+  return (
+    <div className="space-y-6">
+      {/* Notificações de Sucesso / Erro */}
+      {successMsg && (
+        <div className="p-4 rounded-xl bg-emerald-950/80 border border-emerald-600/50 text-emerald-300 flex items-center gap-3 animate-fade-in shadow-lg">
+          <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0" />
+          <span className="font-semibold text-sm">{successMsg}</span>
+        </div>
+      )}
+      {errorMsg && (
+        <div className="p-4 rounded-xl bg-rose-950/80 border border-rose-600/50 text-rose-300 flex items-center gap-3 animate-fade-in shadow-lg">
+          <AlertCircle className="w-5 h-5 text-rose-400 flex-shrink-0" />
+          <span className="font-semibold text-sm">{errorMsg}</span>
+        </div>
+      )}
+
+      {/* Cartão de Identidade FinTech Principal */}
+      <div className="bg-gradient-to-r from-slate-900 via-slate-850 to-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl relative overflow-hidden">
+        <div className="absolute top-0 right-0 w-80 h-80 bg-emerald-500/5 rounded-full blur-3xl -mr-20 -mt-20 pointer-events-none" />
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 relative z-10">
+          <div className="flex items-center gap-5">
+            <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center font-black text-2xl text-slate-950 shadow-lg shadow-emerald-950/50 ring-4 ring-emerald-500/20">
+              {profile?.full_name ? profile.full_name.slice(0, 2).toUpperCase() : 'FX'}
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2 mb-1">
+                <h1 className="text-2xl font-black text-white tracking-tight">
+                  {profile?.full_name || 'Carregando...'}
+                </h1>
+                <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border flex items-center gap-1.5 ${roleInfo.color}`}>
+                  <RoleIcon className="w-3.5 h-3.5" />
+                  {roleInfo.label}
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 flex items-center gap-1">
+                  <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                  KYC Conforme
+                </span>
+              </div>
+              <p className="text-xs text-slate-400 flex items-center gap-3 font-mono">
+                <span>ID Mãe: <strong className="text-emerald-400">{profile?.kesh_id || 'KSH-CUST-000000'}</strong></span>
+                <span>•</span>
+                <span>Username: <strong className="text-slate-300">@{profile?.username || 'user'}</strong></span>
+                <span>•</span>
+                <span>Telefone: <strong className="text-slate-300">{profile?.phone_number || '+258...'}</strong></span>
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <button
+              onClick={fetchProfile}
+              className="p-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition"
+              title="Atualizar Perfil"
+            >
+              <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin text-emerald-400' : ''}`} />
+            </button>
+            <button
+              onClick={() => setIsEditingProfile(!isEditingProfile)}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg shadow-emerald-950/30 transition"
+            >
+              <Edit3 className="w-4 h-4" />
+              {isEditingProfile ? 'Cancelar Edição' : 'Editar Dados'}
+            </button>
+          </div>
+        </div>
+
+        {/* Sub-Navegação do Perfil */}
+        <div className="flex border-b border-slate-800 mt-8 gap-2 overflow-x-auto text-xs font-bold">
+          <button
+            onClick={() => setActiveSubTab('profile')}
+            className={`pb-3 px-3 transition flex items-center gap-2 border-b-2 whitespace-nowrap ${activeSubTab === 'profile'
+                ? 'border-emerald-400 text-emerald-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+          >
+            <User className="w-4 h-4" />
+            Dados Cadastrais & KYC
+          </button>
+          <button
+            onClick={() => setActiveSubTab('wallet')}
+            className={`pb-3 px-3 transition flex items-center gap-2 border-b-2 whitespace-nowrap ${activeSubTab === 'wallet'
+                ? 'border-emerald-400 text-emerald-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+          >
+            <Wallet className="w-4 h-4" />
+            Carteira Kesh & Saldo
+          </button>
+          <button
+            onClick={() => setActiveSubTab('security')}
+            className={`pb-3 px-3 transition flex items-center gap-2 border-b-2 whitespace-nowrap ${activeSubTab === 'security'
+                ? 'border-emerald-400 text-emerald-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+          >
+            <Shield className="w-4 h-4" />
+            Segurança, Senha & USSD PIN
+          </button>
+          <button
+            onClick={() => setActiveSubTab('personas')}
+            className={`pb-3 px-3 transition flex items-center gap-2 border-b-2 whitespace-nowrap ${activeSubTab === 'personas'
+                ? 'border-amber-400 text-amber-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+          >
+            <RefreshCw className="w-4 h-4 text-amber-400" />
+            Dev Persona Switcher (Local)
+          </button>
+        </div>
+      </div>
+
+      {/* SUB-ABA 1: DADOS CADASTRAIS & KYC */}
+      {activeSubTab === 'profile' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl">
+            <h2 className="text-base font-bold text-white mb-4 flex items-center gap-2">
+              <User className="w-4 h-4 text-emerald-400" />
+              {isEditingProfile ? 'Editar Informações do Titular' : 'Informações do Titular & KYC'}
+            </h2>
+
+            {isEditingProfile ? (
+              <form onSubmit={handleSaveProfile} className="space-y-4">
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-slate-300">Nome Completo</label>
+                    {profile?.role !== 'SUPER_ADMIN' && (
+                      <span className="text-[10px] text-amber-400 font-mono flex items-center gap-1">
+                        <Lock className="w-3 h-3" /> Fixo KYC (Apenas Super Admin)
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    disabled={profile?.role !== 'SUPER_ADMIN'}
+                    value={editFullName}
+                    onChange={(e) => setEditFullName(e.target.value)}
+                    className={`w-full rounded-xl px-3.5 py-2.5 text-sm ${profile?.role !== 'SUPER_ADMIN'
+                        ? 'bg-slate-900 border border-slate-800 text-slate-400 cursor-not-allowed'
+                        : 'bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-emerald-500'
+                      }`}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">Email Institucional/Pessoal</label>
+                    <input
+                      type="email"
+                      value={editEmail}
+                      onChange={(e) => setEditEmail(e.target.value)}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">Número de Telemóvel (+258...)</label>
+                    <input
+                      type="text"
+                      required
+                      value={editPhone}
+                      onChange={(e) => setEditPhone(e.target.value)}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-semibold text-slate-300">Número de BI / Documento</label>
+                      {profile?.role !== 'SUPER_ADMIN' && (
+                        <span className="text-[10px] text-amber-400 font-mono flex items-center gap-1">
+                          <Lock className="w-3 h-3" /> Fixo KYC
+                        </span>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      disabled={profile?.role !== 'SUPER_ADMIN'}
+                      value={editBI}
+                      onChange={(e) => setEditBI(e.target.value)}
+                      className={`w-full rounded-xl px-3.5 py-2.5 text-sm uppercase ${profile?.role !== 'SUPER_ADMIN'
+                          ? 'bg-slate-900 border border-slate-800 text-slate-400 cursor-not-allowed'
+                          : 'bg-slate-800 border border-slate-700 text-white focus:outline-none focus:border-emerald-500'
+                        }`}
+                      placeholder="Ex: 110100482910A"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">Data de Nascimento (DD/MM/AAAA)</label>
+                    <input
+                      type="text"
+                      value={editBirthDate}
+                      onChange={(e) => setEditBirthDate(e.target.value)}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+                      placeholder="Ex: 11/08/1995"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-3 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsEditingProfile(false)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-bold transition"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingProfile}
+                    className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-slate-950 text-xs font-bold transition flex items-center gap-2"
+                  >
+                    {isSavingProfile ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    Guardar Alterações
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60">
+                  <span className="text-slate-400 font-medium block mb-1">Nome Completo:</span>
+                  <strong className="text-sm text-white font-semibold">{profile?.full_name || '—'}</strong>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60">
+                  <span className="text-slate-400 font-medium block mb-1">Identificador Mãe Kesh:</span>
+                  <strong className="text-sm font-mono text-emerald-400">{profile?.kesh_id || '—'}</strong>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60">
+                  <span className="text-slate-400 font-medium block mb-1">Email:</span>
+                  <strong className="text-sm text-slate-200">{profile?.email || 'Sem email cadastrado'}</strong>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60">
+                  <span className="text-slate-400 font-medium block mb-1">Telemóvel Moçambicano:</span>
+                  <strong className="text-sm text-slate-200 font-mono">{profile?.phone_number || '—'}</strong>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60">
+                  <span className="text-slate-400 font-medium block mb-1">Documento de Identificação (BI):</span>
+                  <strong className="text-sm font-mono text-slate-200">{profile?.bi_number || 'Não informado'}</strong>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60">
+                  <span className="text-slate-400 font-medium block mb-1">Data de Nascimento:</span>
+                  <strong className="text-sm text-slate-200">{profile?.birth_date || 'Não informada'}</strong>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Cartão de Conformidade e Supervisão */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col justify-between">
+            <div>
+              <h2 className="text-base font-bold text-white mb-3 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                Conformidade Regulatória
+              </h2>
+              <p className="text-xs text-slate-400 leading-relaxed mb-4">
+                A sua conta opera sob as normas do <strong>Banco de Moçambique</strong> e da <strong>Lei nº 20/2020 de Prevenção e Combate ao Branqueamento de Capitais</strong>.
+              </p>
+
+              <div className="space-y-3 text-xs">
+                <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/70">
+                  <span className="text-slate-300">Nível KYC:</span>
+                  <span className="font-bold text-emerald-400">Nível 2 (Biometria / BI)</span>
+                </div>
+                <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/70">
+                  <span className="text-slate-300">Limite Diário de Vouchers:</span>
+                  <span className="font-bold text-white font-mono">100.000,00 MT</span>
+                </div>
+                <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/70">
+                  <span className="text-slate-300">Status da Conta:</span>
+                  <span className="px-2 py-0.5 rounded font-bold bg-emerald-500/20 text-emerald-300 text-[10px]">
+                    {profile?.status || 'ACTIVE'}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="pt-6 border-t border-slate-800 mt-6 text-[11px] text-slate-500 flex items-center gap-2">
+              <Building className="w-3.5 h-3.5 text-slate-400" />
+              <span>Custódia Licenciada Grupo FixIT, Limitada</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-ABA 2: CARTEIRA KESH & SALDO */}
+      {activeSubTab === 'wallet' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2 bg-gradient-to-br from-emerald-950/40 via-slate-900 to-slate-900 border border-emerald-500/30 rounded-2xl p-6 sm:p-8 shadow-2xl relative overflow-hidden">
+            <div className="flex items-center justify-between mb-6">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">
+                  <Wallet className="w-6 h-6" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-300 uppercase tracking-wider">Carteira Digital Kesh</h3>
+                  <p className="text-xs text-slate-500">Moeda: Metical (1 Kesh = 1 MT)</p>
+                </div>
+              </div>
+              <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                {profile?.wallet_owner_type || 'CONSUMER'}
+              </span>
+            </div>
+
+            <div className="mb-8">
+              <span className="text-xs font-semibold text-slate-400 block mb-1">Saldo Disponível:</span>
+              <div className="flex items-baseline gap-2">
+                <span className="text-4xl sm:text-5xl font-black text-white tracking-tight">
+                  {((profile?.wallet_balance_cents || 0) / 100).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
+                </span>
+                <span className="text-xl font-bold text-emerald-400">MT</span>
+              </div>
+              <p className="text-xs text-slate-500 font-mono mt-1">
+                Representação Atômica: <strong>{profile?.wallet_balance_cents || 0}</strong> centavos (int64)
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-4 border-t border-slate-800">
+              <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700/60">
+                <span className="text-slate-400 block mb-1">ID da Carteira:</span>
+                <span className="font-mono text-[11px] text-slate-300 break-all">{profile?.wallet_id}</span>
+              </div>
+              <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700/60">
+                <span className="text-slate-400 block mb-1">Titular Vinculado:</span>
+                <span className="font-bold text-white">{profile?.full_name}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <CreditCard className="w-4 h-4 text-emerald-400" />
+              Operações da Carteira
+            </h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Utilize o seu saldo Kesh para emitir novos vouchers, pagar em sites parceiros ou carregar serviços móveis (Vodacom, Movitel, Tmcel, EDM).
+            </p>
+
+            <div className="space-y-3 pt-2">
+              <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700 text-xs">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-slate-300 font-semibold">Resgate de Vouchers (Split):</span>
+                  <span className="text-emerald-400 font-bold">Ativo</span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Como titular de conta verificada, tem direito ao troco automático em KeshPin.
+                </p>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700 text-xs">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-slate-300 font-semibold">Canal USSD (*777#):</span>
+                  <span className="text-emerald-400 font-bold">{profile?.has_ussd_pin ? 'Habilitado' : 'Requer PIN'}</span>
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Consulte saldo e compre vouchers diretamente do seu telemóvel sem gastar dados.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-ABA 3: SEGURANÇA, SENHA & USSD PIN */}
+      {activeSubTab === 'security' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Card PIN USSD (*777#) */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-white flex items-center gap-2">
+                <Smartphone className="w-5 h-5 text-emerald-400" />
+                PIN de Segurança USSD (*777#)
+              </h3>
+              <span className={`px-2 py-0.5 rounded text-[11px] font-bold border ${profile?.has_ussd_pin
+                  ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30'
+                  : 'bg-amber-500/20 text-amber-400 border-amber-500/30'
+                }`}>
+                {profile?.has_ussd_pin ? 'PIN Ativo' : 'Pendente de Configuração'}
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              O PIN USSD protege a sua carteira e é solicitado sempre que discar <strong>*777#</strong> no seu telemóvel para efetuar compras, saques ou recargas.
+            </p>
+
+            <form onSubmit={handleSetUSSDPin} className="space-y-4 pt-2">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">Novo PIN (4 dígitos)</label>
+                  <input
+                    type="password"
+                    maxLength={4}
+                    required
+                    value={ussdPin}
+                    onChange={(e) => setUssdPin(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Ex: 1234"
+                    className="w-full text-center tracking-widest font-mono text-lg bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">Confirmar PIN</label>
+                  <input
+                    type="password"
+                    maxLength={4}
+                    required
+                    value={confirmUssdPin}
+                    onChange={(e) => setConfirmUssdPin(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Ex: 1234"
+                    className="w-full text-center tracking-widest font-mono text-lg bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingPin || ussdPin.length !== 4}
+                className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-slate-950 font-bold text-xs transition flex items-center justify-center gap-2"
+              >
+                {isSavingPin ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Key className="w-4 h-4" />}
+                Guardar Novo PIN USSD
+              </button>
+            </form>
+          </div>
+
+          {/* Card Alterar Senha Web */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+            <h3 className="text-base font-bold text-white flex items-center gap-2">
+              <Lock className="w-5 h-5 text-emerald-400" />
+              Alterar Senha do Portal Web
+            </h3>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Mantenha a sua senha forte com pelo menos 8 caracteres incluindo letras maiúsculas, números e símbolos.
+            </p>
+
+            <form onSubmit={handleChangePassword} className="space-y-3 pt-1">
+              <div>
+                <label className="block text-xs font-semibold text-slate-300 mb-1">Senha Atual</label>
+                <div className="relative">
+                  <input
+                    type={showPw ? 'text' : 'password'}
+                    required
+                    value={oldPassword}
+                    onChange={(e) => setOldPassword(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPw(!showPw)}
+                    className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-200"
+                  >
+                    {showPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">Nova Senha</label>
+                  <input
+                    type={showPw ? 'text' : 'password'}
+                    required
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-300 mb-1">Confirmar Nova Senha</label>
+                  <input
+                    type={showPw ? 'text' : 'password'}
+                    required
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingPassword || !newPassword}
+                className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs transition flex items-center justify-center gap-2 border border-slate-700"
+              >
+                {isSavingPassword ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Shield className="w-4 h-4" />}
+                Atualizar Senha
+              </button>
+            </form>
+          </div>
+
+          {/* Card MFA / 2FA */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex items-center justify-between">
+            <div>
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                Autenticação de Dois Fatores (2FA / MFA)
+              </h4>
+              <p className="text-xs text-slate-400 mt-1 max-w-md">
+                Exige código temporário para aprovação de saques de alto valor e trocas de credenciais.
+              </p>
+            </div>
+            <button
+              onClick={handleToggleMFA}
+              className={`px-4 py-2 rounded-xl text-xs font-bold transition ${profile?.mfa_enabled
+                  ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30'
+                  : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
+                }`}
+            >
+              {profile?.mfa_enabled ? 'Desativar 2FA' : 'Ativar 2FA'}
+            </button>
+          </div>
+
+          {/* Card Tentativas e Proteção contra Força Bruta */}
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl flex items-center justify-between">
+            <div>
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <Lock className="w-4 h-4 text-blue-400" />
+                Proteção Contra Força Bruta
+              </h4>
+              <p className="text-xs text-slate-400 mt-1">
+                Bloqueio temporário automático após 5 tentativas incorretas consecutivas de login.
+              </p>
+            </div>
+            <div className="text-right">
+              <span className="text-xs text-slate-400 block">Falhas Recentes:</span>
+              <strong className="text-base text-emerald-400 font-mono">
+                {profile?.failed_login_attempts || 0} / 5
+              </strong>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-ABA 4: DEV PERSONA SWITCHER */}
+      {activeSubTab === 'personas' && (
+        <div className="bg-slate-900 border border-amber-500/30 rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
+          <div>
+            <div className="flex items-center gap-2 mb-1">
+              <RefreshCw className="w-5 h-5 text-amber-400" />
+              <h2 className="text-lg font-bold text-white">Alternador de Perfis de Demonstração (Dev Sandbox)</h2>
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Como estamos a trabalhar em ambiente local de desenvolvimento, este painel permite alternar instantaneamente a identidade autenticada entre as quatro entidades do ecossistema para testar os fluxos de ponta a ponta sem precisar de sair e reintroduzir senhas:
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+            {/* Persona 1: Super Admin */}
+            <div className={`p-5 rounded-2xl border transition relative flex flex-col justify-between ${profile?.role === 'SUPER_ADMIN'
+                ? 'bg-emerald-950/30 border-emerald-500 ring-2 ring-emerald-500/30'
+                : 'bg-slate-800/60 border-slate-700/80 hover:border-slate-600'
+              }`}>
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <div className="p-2.5 rounded-xl bg-emerald-500/20 text-emerald-400">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  {profile?.role === 'SUPER_ADMIN' && (
+                    <span className="text-[10px] uppercase font-black bg-emerald-500 text-slate-950 px-2 py-0.5 rounded-full">
+                      Ativo
+                    </span>
+                  )}
+                </div>
+                <h3 className="font-bold text-sm text-white">Super Admin (dev)</h3>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Grupo FixIT Custódia Central. Acesso irrestrito a taxas, escrow, auditoria e backoffice.
+                </p>
+                <div className="text-[10px] text-slate-500 font-mono mt-3">
+                  ID: dev@grupofixit.co.mz
+                </div>
+              </div>
+              <button
+                onClick={() => handleSwitchPersona('SUPER_ADMIN')}
+                disabled={profile?.role === 'SUPER_ADMIN'}
+                className="mt-4 w-full py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-slate-950 transition"
+              >
+                {profile?.role === 'SUPER_ADMIN' ? 'Perfil em Uso' : 'Entrar como Admin'}
+              </button>
+            </div>
+
+            {/* Persona 2: Merchant Elephant Bet */}
+            <div className={`p-5 rounded-2xl border transition relative flex flex-col justify-between ${profile?.role === 'MERCHANT_ADMIN'
+                ? 'bg-purple-950/30 border-purple-500 ring-2 ring-purple-500/30'
+                : 'bg-slate-800/60 border-slate-700/80 hover:border-slate-600'
+              }`}>
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <div className="p-2.5 rounded-xl bg-purple-500/20 text-purple-400">
+                    <Building className="w-5 h-5" />
+                  </div>
+                  {profile?.role === 'MERCHANT_ADMIN' && (
+                    <span className="text-[10px] uppercase font-black bg-purple-500 text-white px-2 py-0.5 rounded-full">
+                      Ativo
+                    </span>
+                  )}
+                </div>
+                <h3 className="font-bold text-sm text-white">Elephant Bet (Casa Apostas)</h3>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Parceiro de integração API/SDK. Emite prémios (Payouts) e aceita depósitos via KeshPin.
+                </p>
+                <div className="text-[10px] text-slate-500 font-mono mt-3">
+                  ID: dev@elephantbet.co.mz
+                </div>
+              </div>
+              <button
+                onClick={() => handleSwitchPersona('MERCHANT_ADMIN')}
+                disabled={profile?.role === 'MERCHANT_ADMIN'}
+                className="mt-4 w-full py-2 rounded-xl text-xs font-bold bg-purple-600 hover:bg-purple-500 disabled:opacity-40 text-white transition"
+              >
+                {profile?.role === 'MERCHANT_ADMIN' ? 'Perfil em Uso' : 'Entrar como Comerciante'}
+              </button>
+            </div>
+
+            {/* Persona 3: Agente POS Maxixe */}
+            <div className={`p-5 rounded-2xl border transition relative flex flex-col justify-between ${profile?.role === 'AGENT_POS'
+                ? 'bg-amber-950/30 border-amber-500 ring-2 ring-amber-500/30'
+                : 'bg-slate-800/60 border-slate-700/80 hover:border-slate-600'
+              }`}>
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <div className="p-2.5 rounded-xl bg-amber-500/20 text-amber-400">
+                    <Store className="w-5 h-5" />
+                  </div>
+                  {profile?.role === 'AGENT_POS' && (
+                    <span className="text-[10px] uppercase font-black bg-amber-500 text-slate-950 px-2 py-0.5 rounded-full">
+                      Ativo
+                    </span>
+                  )}
+                </div>
+                <h3 className="font-bold text-sm text-white">Agente POS (Maxixe Central)</h3>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Banca física que vende vouchers ao balcão, queima códigos de depósito e imprime recibos.
+                </p>
+                <div className="text-[10px] text-slate-500 font-mono mt-3">
+                  ID: +258849988776
+                </div>
+              </div>
+              <button
+                onClick={() => handleSwitchPersona('AGENT_POS')}
+                disabled={profile?.role === 'AGENT_POS'}
+                className="mt-4 w-full py-2 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-slate-950 transition"
+              >
+                {profile?.role === 'AGENT_POS' ? 'Perfil em Uso' : 'Entrar como Agente'}
+              </button>
+            </div>
+
+            {/* Persona 4: Consumidor Carlos Matsinhe */}
+            <div className={`p-5 rounded-2xl border transition relative flex flex-col justify-between ${profile?.role === 'CONSUMER'
+                ? 'bg-blue-950/30 border-blue-500 ring-2 ring-blue-500/30'
+                : 'bg-slate-800/60 border-slate-700/80 hover:border-slate-600'
+              }`}>
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <div className="p-2.5 rounded-xl bg-blue-500/20 text-blue-400">
+                    <User className="w-5 h-5" />
+                  </div>
+                  {profile?.role === 'CONSUMER' && (
+                    <span className="text-[10px] uppercase font-black bg-blue-500 text-white px-2 py-0.5 rounded-full">
+                      Ativo
+                    </span>
+                  )}
+                </div>
+                <h3 className="font-bold text-sm text-white">Carlos Matsinhe (Consumidor)</h3>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  Utilizador final com USSD PIN 1234, carteira de 450 MT e suporte a troco em KeshPin.
+                </p>
+                <div className="text-[10px] text-slate-500 font-mono mt-3">
+                  ID: +258841234567 | PIN: 1234
+                </div>
+              </div>
+              <button
+                onClick={() => handleSwitchPersona('CONSUMER')}
+                disabled={profile?.role === 'CONSUMER'}
+                className="mt-4 w-full py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white transition"
+              >
+                {profile?.role === 'CONSUMER' ? 'Perfil em Uso' : 'Entrar como Consumidor'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+

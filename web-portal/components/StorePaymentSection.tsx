@@ -1,0 +1,995 @@
+// Copyright (c) Grupo FixIT, Limitada. Todos os direitos reservados.
+// Software Licenciado exclusivamente para Grupo FixIT, Limitada.
+// Contacto: dev@grupofixit.co.mz | Produto: KeshVoucher (Moeda Virtual Kesh)
+
+'use client';
+
+import React, { useState, useEffect, useCallback } from 'react';
+import { useAuth } from './AuthContext';
+import { API_BASE_URL, formatMT, generateIdempotencyKey } from '../lib/api';
+import {
+  QrCode,
+  Store,
+  Send,
+  CheckCircle2,
+  Clock,
+  AlertCircle,
+  RefreshCw,
+  Ticket,
+  Wallet,
+  Copy,
+  Check,
+  Users,
+  Wifi,
+  Delete,
+  Search,
+  Share2,
+  BadgeCheck,
+  Sparkles,
+} from 'lucide-react';
+
+interface PaymentToken {
+  id: string;
+  token_code: string;
+  formatted_code: string;
+  qr_payload: string;
+  merchant_name?: string;
+  amount_cents: number;
+  net_credited_cents: number;
+  purpose: string;
+  source_type: string;
+  status: 'PENDING' | 'CONSUMED' | 'EXPIRED' | 'CANCELLED';
+  consumed_at?: string;
+  expires_at: string;
+}
+
+interface ChangeVoucher {
+  serial_number: string;
+  pin?: string;
+  amount_cents: number;
+}
+
+interface SellerLookup {
+  wallet_id: string;
+  name: string;
+  role: string;
+  owner_type: string;
+  kesh_id: string;
+  phone_mask: string;
+  is_verified: boolean;
+}
+
+// Matriz SVG leve e nítida (zero dependências externas)
+const MinimalQRCode: React.FC<{ payload: string; sizePx?: number }> = ({ payload, sizePx = 176 }) => {
+  const size = 21;
+  let hash = 2166136261;
+  for (let i = 0; i < payload.length; i++) {
+    hash ^= payload.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  const isFinder = (r: number, c: number) => {
+    const inCorner = (rr: number, cc: number) => r >= rr && r < rr + 7 && c >= cc && c < cc + 7;
+    return inCorner(0, 0) || inCorner(0, size - 7) || inCorner(size - 7, 0);
+  };
+
+  const finderFilled = (r: number, c: number) => {
+    const lr = r >= size - 7 ? r - (size - 7) : r;
+    const lc = c >= size - 7 ? c - (size - 7) : c;
+    if (lr === 0 || lr === 6 || lc === 0 || lc === 6) return true;
+    return lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4;
+  };
+
+  const cells: JSX.Element[] = [];
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      const dark = isFinder(r, c)
+        ? finderFilled(r, c)
+        : (((hash ^ (r * 31 + c * 17) ^ ((r * c) << 3)) >>> ((r + c) % 16)) & 1) === 1;
+      if (dark) {
+        cells.push(<rect key={`${r}-${c}`} x={c} y={r} width={1} height={1} fill="#064e3b" />);
+      }
+    }
+  }
+
+  return (
+    <svg
+      viewBox={`-1 -1 ${size + 2} ${size + 2}`}
+      style={{ width: sizePx, height: sizePx }}
+      className="bg-white rounded-2xl p-2 border border-emerald-100 shadow-inner"
+    >
+      {cells}
+    </svg>
+  );
+};
+
+export const StorePaymentSection: React.FC = () => {
+  const { user, token, balanceCents, refreshProfile } = useAuth();
+  const canSell = user?.role === 'MERCHANT_ADMIN' || user?.role === 'AGENT_POS' || user?.role === 'SUPER_ADMIN';
+
+  const [mode, setMode] = useState<'pay' | 'myqr' | 'receive' | 'topup'>('pay');
+  const [payMethod, setPayMethod] = useState<'code' | 'token' | 'radar'>('code');
+
+  // --- Cash App Numpad Shared Amount ---
+  const [payAmountStr, setPayAmountStr] = useState('150');
+  const [payPurpose, setPayPurpose] = useState('Compra rápida / Serviço');
+
+  // --- Method A: Código da Loja / Agente / Vendedor Informal ---
+  const [sellerCode, setSellerCode] = useState('');
+  const [sellerInfo, setSellerInfo] = useState<SellerLookup | null>(null);
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [codeReceipt, setCodeReceipt] = useState<{
+    recipient_name: string;
+    recipient_role: string;
+    amount_cents: number;
+    purpose: string;
+    new_sender_balance_cents: number;
+  } | null>(null);
+
+  // --- Method B: Token 6D / KeshPin ---
+  const [sourceType, setSourceType] = useState<'WALLET' | 'VOUCHER'>('WALLET');
+  const [voucherPin, setVoucherPin] = useState('');
+  const [activeToken, setActiveToken] = useState<PaymentToken | null>(null);
+  const [changeVoucher, setChangeVoucher] = useState<ChangeVoucher | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  // --- Method C: Aproximação (Keshare Radar / Web NFC) ---
+  const [radarActive, setRadarActive] = useState(false);
+  const [nfcSupported, setNfcSupported] = useState(false);
+
+  // --- My QR (Vendedor Informal / Pessoal) ---
+  const [myQrCopied, setMyQrCopied] = useState(false);
+
+  // --- Receive Token 6D (Comerciante) ---
+  const [consumeInput, setConsumeInput] = useState('');
+  const [consumedBanner, setConsumedBanner] = useState<{
+    amountCents: number;
+    purpose: string;
+    merchantBalanceCents: number;
+    code: string;
+  } | null>(null);
+  const [recentTokens, setRecentTokens] = useState<PaymentToken[]>([]);
+
+  // --- Merchant / Agent Direct Top-up ---
+  const [recipIdent, setRecipIdent] = useState('');
+  const [topupAmountMT, setTopupAmountMT] = useState('250');
+  const [topupPurpose, setTopupPurpose] = useState('Recarga de saldo Kesh');
+  const [topupReceipt, setTopupReceipt] = useState<{
+    recipient_name: string;
+    recipient_role: string;
+    recipient_phone: string;
+    amount_cents: number;
+    purpose: string;
+    new_sender_balance_cents: number;
+  } | null>(null);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNfcSupported(typeof window !== 'undefined' && 'NDEFReader' in window);
+  }, []);
+
+  // Polling ao vivo para token 6D
+  useEffect(() => {
+    if (!activeToken || activeToken.status !== 'PENDING' || !token) return;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/v1/store-pay/${activeToken.token_code}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const updated: PaymentToken = await res.json();
+          setActiveToken(updated);
+          if (updated.status === 'CONSUMED') refreshProfile();
+        }
+      } catch {
+        // Ignore transient network hiccup
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [activeToken, token, refreshProfile]);
+
+  const loadRecent = useCallback(async () => {
+    if (!canSell || !token) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/store-pay/recent`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setRecentTokens(Array.isArray(data) ? data : []);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [canSell, token]);
+
+  useEffect(() => {
+    if (mode === 'receive') loadRecent();
+  }, [mode, loadRecent]);
+
+  // Numpad helpers (Cash App style)
+  const appendDigit = (d: string) => {
+    setPayAmountStr((prev) => {
+      if (prev === '0') return d;
+      if (prev.length >= 6) return prev;
+      return prev + d;
+    });
+  };
+  const backspaceDigit = () => {
+    setPayAmountStr((prev) => (prev.length <= 1 ? '0' : prev.slice(0, -1)));
+  };
+  const addQuickAmount = (delta: number) => {
+    setPayAmountStr((prev) => String(Math.min((Number(prev) || 0) + delta, 500000)));
+  };
+
+  const handleLookupSeller = async () => {
+    const clean = sellerCode.trim();
+    if (!clean) return;
+    setLookupLoading(true);
+    setErrorMsg(null);
+    setSellerInfo(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/store-pay/lookup/${encodeURIComponent(clean)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Loja/vendedor não encontrado.');
+      setSellerInfo(data);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Erro ao procurar código.');
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  const handlePayBySellerCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setCodeReceipt(null);
+    const amountCents = Math.round((Number(payAmountStr) || 0) * 100);
+    if (!amountCents || amountCents <= 0) {
+      setErrorMsg('Escolha um valor superior a 0 MT.');
+      return;
+    }
+    if (!sellerCode.trim()) {
+      setErrorMsg('Informe o código da loja, agente ou telefone do vendedor.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/store-pay/pay-code`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('paycode'),
+        },
+        body: JSON.stringify({
+          seller_code: sellerCode.trim(),
+          amount_cents: amountCents,
+          purpose: payPurpose,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao efetuar pagamento.');
+
+      setCodeReceipt(data);
+      setSellerInfo(null);
+      setSellerCode('');
+      refreshProfile();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha no pagamento.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCreateToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setChangeVoucher(null);
+    const amountCents = Math.round((Number(payAmountStr) || 0) * 100);
+    if (!amountCents || amountCents <= 0) {
+      setErrorMsg('Escolha um valor válido em MT.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/store-pay/create`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('spay'),
+        },
+        body: JSON.stringify({
+          source_type: sourceType,
+          pin: sourceType === 'VOUCHER' ? voucherPin.replace(/[^0-9]/g, '') : '',
+          amount_cents: amountCents,
+          purpose: payPurpose,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao gerar token.');
+      setActiveToken(data.token);
+      if (data.change_voucher) setChangeVoucher(data.change_voucher);
+      setVoucherPin('');
+      refreshProfile();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha ao gerar token.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConsumeToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setConsumedBanner(null);
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/store-pay/consume`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('consume'),
+        },
+        body: JSON.stringify({ token_code: consumeInput }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao consumir token.');
+      setConsumedBanner({
+        amountCents: data.token.net_credited_cents || data.token.amount_cents,
+        purpose: data.token.purpose,
+        merchantBalanceCents: data.new_merchant_balance_cents,
+        code: data.token.formatted_code,
+      });
+      setConsumeInput('');
+      await Promise.all([refreshProfile(), loadRecent()]);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha ao validar token.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleMerchantTopup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setTopupReceipt(null);
+    const amountCents = Math.round(Number(topupAmountMT) * 100);
+    if (!amountCents || amountCents <= 0) {
+      setErrorMsg('Introduza um montante válido em MT.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/merchant/topup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('mtop'),
+        },
+        body: JSON.stringify({
+          recipient_identifier: recipIdent,
+          amount_cents: amountCents,
+          purpose: topupPurpose,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao efetuar recarga.');
+      setTopupReceipt(data);
+      setRecipIdent('');
+      refreshProfile();
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha na recarga.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const sellerDisplayCode = user?.kesh_id || user?.phone_number || user?.username || 'KESH';
+  const myQrPayload = `KESH_SELLER:${sellerDisplayCode}`;
+
+  const copyText = async (txt: string, type: 'token' | 'myqr') => {
+    await navigator.clipboard.writeText(txt);
+    if (type === 'token') {
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 1800);
+    } else {
+      setMyQrCopied(true);
+      setTimeout(() => setMyQrCopied(false), 1800);
+    }
+  };
+
+  const whatsappReceiveLink = `https://wa.me/?text=${encodeURIComponent(
+    `Pague-me de forma rápida e sem complicação usando KeshVoucher!\nCódigo: ${sellerDisplayCode}\nNome: ${user?.full_name || user?.username || 'Vendedor Kesh'}`
+  )}`;
+
+  const roleLabel = (r: string) => {
+    if (r === 'MERCHANT_ADMIN' || r === 'MERCHANT') return 'Loja Verificada';
+    if (r === 'AGENT_POS' || r === 'AGENT') return 'Agente Kesh';
+    if (r === 'SUPER_ADMIN') return 'Grupo FixIT';
+    return 'Vendedor Informal / Pessoal';
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Banner — Philosophy Reminder */}
+      <div className="kesh-card-gradient rounded-3xl p-5 sm:p-6 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur flex items-center justify-center border border-white/20">
+            <Sparkles className="w-6 h-6 text-amber-300" />
+          </div>
+          <div>
+            <h2 className="text-lg font-extrabold tracking-tight">KeshPay • Rápido como Cash App</h2>
+            <p className="text-xs text-emerald-100/90">
+              Facilita a circulação de moeda em bancas, lojas e entre pessoas — complemento ao M-Pesa, e-Mola e mKesh.
+            </p>
+          </div>
+        </div>
+        <div className="text-left sm:text-right bg-black/20 rounded-2xl px-4 py-2.5 border border-white/10">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200 block">Saldo Disponível</span>
+          <span className="text-2xl font-black text-white">{formatMT(balanceCents)} <span className="text-amber-300 text-sm">MT</span></span>
+        </div>
+      </div>
+
+      {/* Main Container */}
+      <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
+        {/* Top Mode Tabs */}
+        <div className="flex overflow-x-auto border-b border-slate-100 bg-slate-50/70">
+          <button
+            type="button"
+            onClick={() => { setMode('pay'); setErrorMsg(null); }}
+            className={`flex-1 min-w-[130px] flex items-center justify-center gap-2 py-3.5 px-3 text-xs sm:text-sm font-bold transition ${
+              mode === 'pay' ? 'bg-white text-emerald-700 border-b-2 border-emerald-600' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <Send className="w-4 h-4" />
+            <span>Pagar</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => { setMode('myqr'); setErrorMsg(null); }}
+            className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 px-3 text-xs sm:text-sm font-bold transition ${
+              mode === 'myqr' ? 'bg-white text-emerald-700 border-b-2 border-emerald-600' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <QrCode className="w-4 h-4" />
+            <span>Meu QR (Receber)</span>
+          </button>
+
+          {canSell && (
+            <>
+              <button
+                type="button"
+                onClick={() => { setMode('receive'); setErrorMsg(null); }}
+                className={`flex-1 min-w-[135px] flex items-center justify-center gap-2 py-3.5 px-3 text-xs sm:text-sm font-bold transition ${
+                  mode === 'receive' ? 'bg-white text-emerald-700 border-b-2 border-emerald-600' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Store className="w-4 h-4" />
+                <span>Validar Token</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setMode('topup'); setErrorMsg(null); }}
+                className={`flex-1 min-w-[135px] flex items-center justify-center gap-2 py-3.5 px-3 text-xs sm:text-sm font-bold transition ${
+                  mode === 'topup' ? 'bg-white text-slate-900 border-b-2 border-amber-500' : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <Users className="w-4 h-4" />
+                <span>Recarregar</span>
+              </button>
+            </>
+          )}
+        </div>
+
+        <div className="p-5 sm:p-6">
+          {errorMsg && (
+            <div className="mb-4 p-3.5 rounded-2xl border bg-rose-50 border-rose-200 text-rose-800 text-xs font-semibold flex items-center gap-2 animate-kesh-pop">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {/* ==================== MODE 1: PAGAR (CASH APP STYLE) ==================== */}
+          {mode === 'pay' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+              {/* Left: Cash App Numpad */}
+              <div className="bg-slate-50/70 rounded-3xl p-5 border border-slate-200/70 space-y-4">
+                <div className="text-center py-3">
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Montante a Enviar</span>
+                  <div className="text-5xl font-black text-slate-900 tracking-tight mt-1">
+                    {Number(payAmountStr || '0').toLocaleString('pt-MZ')}
+                    <span className="text-2xl text-emerald-600 ml-2">MT</span>
+                  </div>
+                </div>
+
+                {/* Quick Amount Chips */}
+                <div className="flex flex-wrap justify-center gap-2">
+                  {[50, 100, 200, 500, 1000].map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => addQuickAmount(v)}
+                      className="px-3 py-1 rounded-full bg-white hover:bg-emerald-600 hover:text-white text-emerald-700 border border-emerald-200 text-xs font-bold transition active:scale-95"
+                    >
+                      +{v}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setPayAmountStr('0')}
+                    className="px-3 py-1 rounded-full bg-slate-200/70 hover:bg-slate-300 text-slate-700 text-xs font-bold transition"
+                  >
+                    Limpar
+                  </button>
+                </div>
+
+                {/* Clean Numpad */}
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
+                    <button key={d} type="button" onClick={() => appendDigit(d)} className="kesh-numpad-btn">
+                      {d}
+                    </button>
+                  ))}
+                  <button type="button" onClick={() => appendDigit('00')} className="kesh-numpad-btn text-sm">
+                    00
+                  </button>
+                  <button type="button" onClick={() => appendDigit('0')} className="kesh-numpad-btn">
+                    0
+                  </button>
+                  <button type="button" onClick={backspaceDigit} className="kesh-numpad-btn flex items-center justify-center">
+                    <Delete className="w-5 h-5 text-slate-600" />
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Finalidade (aparece no histórico)</label>
+                  <input
+                    type="text"
+                    value={payPurpose}
+                    onChange={(e) => setPayPurpose(e.target.value)}
+                    placeholder="Ex: Pão e leite, chapa, serviço..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+
+              {/* Right: Choose HOW to pay */}
+              <div className="space-y-4">
+                <div className="grid grid-cols-3 gap-2 bg-slate-100 p-1.5 rounded-2xl">
+                  <button
+                    type="button"
+                    onClick={() => { setPayMethod('code'); setErrorMsg(null); setRadarActive(false); }}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold transition ${
+                      payMethod === 'code' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'
+                    }`}
+                  >
+                    Código Loja
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setPayMethod('token'); setErrorMsg(null); setRadarActive(false); }}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold transition ${
+                      payMethod === 'token' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'
+                    }`}
+                  >
+                    QR / Token 6D
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setPayMethod('radar'); setErrorMsg(null); }}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                      payMethod === 'radar' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'
+                    }`}
+                  >
+                    <Wifi className="w-3.5 h-3.5" /> Aproximar
+                  </button>
+                </div>
+
+                {/* Method A: Pay by Store/Agent/Informal Seller Code */}
+                {payMethod === 'code' && (
+                  <form onSubmit={handlePayBySellerCode} className="space-y-4">
+                    {codeReceipt && (
+                      <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-400 animate-kesh-pop space-y-1">
+                        <p className="text-sm font-black text-emerald-900 flex items-center gap-2">
+                          <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                          Pago na hora! {formatMT(codeReceipt.amount_cents)} MT
+                        </p>
+                        <p className="text-xs text-emerald-800">
+                          Enviado para <strong>{codeReceipt.recipient_name}</strong> ({roleLabel(codeReceipt.recipient_role)})
+                        </p>
+                        <p className="text-[11px] text-emerald-700">
+                          Finalidade: {codeReceipt.purpose} • Saldo restante: <strong>{formatMT(codeReceipt.new_sender_balance_cents)} MT</strong>
+                        </p>
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Código da Loja, Agente, Username ou Telefone
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          type="text"
+                          value={sellerCode}
+                          onChange={(e) => { setSellerCode(e.target.value); setSellerInfo(null); }}
+                          placeholder="Ex: KSH-CUST-881920 ou 841234567"
+                          className="flex-1 px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          required
+                        />
+                        <button
+                          type="button"
+                          onClick={handleLookupSeller}
+                          disabled={lookupLoading}
+                          className="px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1 transition"
+                          title="Verificar destinatário"
+                        >
+                          <Search className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {sellerInfo && (
+                      <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 flex items-center gap-3 animate-kesh-pop">
+                        <div className="w-10 h-10 rounded-full bg-emerald-600 text-white font-black flex items-center justify-center">
+                          {sellerInfo.name.slice(0, 2).toUpperCase()}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-extrabold text-slate-900 flex items-center gap-1 truncate">
+                            {sellerInfo.name}
+                            <BadgeCheck className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                          </p>
+                          <p className="text-[11px] text-emerald-700 font-semibold">
+                            {roleLabel(sellerInfo.role)} • {sellerInfo.kesh_id || sellerInfo.phone_mask}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-sm font-black shadow-lg shadow-emerald-600/25 disabled:opacity-50 transition"
+                    >
+                      {submitting ? 'A processar...' : `Pagar ${Number(payAmountStr || '0').toLocaleString('pt-MZ')} MT Agora`}
+                    </button>
+                  </form>
+                )}
+
+                {/* Method B: Minimalist 6-Digit Token / QR (Wallet or KeshPin Split) */}
+                {payMethod === 'token' && !activeToken && (
+                  <form onSubmit={handleCreateToken} className="space-y-4">
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSourceType('WALLET')}
+                        className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                          sourceType === 'WALLET' ? 'bg-emerald-50 border-emerald-400 text-emerald-700' : 'border-slate-200 text-slate-500'
+                        }`}
+                      >
+                        <Wallet className="w-3.5 h-3.5" /> Carteira Kesh
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSourceType('VOUCHER')}
+                        className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                          sourceType === 'VOUCHER' ? 'bg-amber-50 border-amber-400 text-amber-800' : 'border-slate-200 text-slate-500'
+                        }`}
+                      >
+                        <Ticket className="w-3.5 h-3.5" /> KeshPin (c/ Troco)
+                      </button>
+                    </div>
+
+                    {sourceType === 'VOUCHER' && (
+                      <input
+                        type="text"
+                        value={voucherPin}
+                        onChange={(e) => setVoucherPin(e.target.value)}
+                        placeholder="PIN de 16 dígitos (XXXX-XXXX-XXXX-XXXX)"
+                        className="w-full px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm tracking-wider"
+                        required
+                      />
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="w-full py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-black shadow-lg disabled:opacity-50 transition"
+                    >
+                      {submitting ? 'A gerar QR/Token...' : 'Gerar QR & Token de 6 Dígitos'}
+                    </button>
+                  </form>
+                )}
+
+                {payMethod === 'token' && activeToken && (
+                  <div className="bg-slate-950 text-white rounded-3xl p-6 text-center shadow-2xl space-y-4 animate-kesh-pop">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-bold uppercase tracking-wider text-emerald-400">KeshPay • Loja</span>
+                      {activeToken.status === 'CONSUMED' ? (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold">PAGO</span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold flex items-center gap-1">
+                          <Clock className="w-3 h-3" /> Aguardando loja
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-3xl font-black">
+                      {formatMT(activeToken.amount_cents)} <span className="text-emerald-400 text-lg">MT</span>
+                    </div>
+                    <p className="text-xs text-slate-300">{activeToken.purpose}</p>
+                    <div className="flex justify-center">
+                      {activeToken.status === 'CONSUMED' ? (
+                        <div className="w-44 h-44 rounded-2xl bg-emerald-500/15 border-2 border-emerald-400 flex flex-col items-center justify-center gap-2 animate-kesh-pop">
+                          <CheckCircle2 className="w-16 h-16 text-emerald-400" />
+                          <span className="text-sm font-black text-emerald-300">Pagamento Confirmado!</span>
+                        </div>
+                      ) : (
+                        <MinimalQRCode payload={activeToken.qr_payload} />
+                      )}
+                    </div>
+                    <div className="bg-white/10 rounded-2xl px-4 py-3 flex items-center justify-between">
+                      <div className="text-left">
+                        <span className="text-[10px] uppercase text-slate-400 block">Token 6 Dígitos</span>
+                        <span className="text-2xl font-mono font-black tracking-widest">{activeToken.formatted_code}</span>
+                      </div>
+                      <button onClick={() => copyText(activeToken.token_code, 'token')} className="p-2 rounded-xl bg-white/10 hover:bg-white/20">
+                        {copiedCode ? <Check className="w-4 h-4 text-emerald-300" /> : <Copy className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    {changeVoucher && (
+                      <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3 text-left text-[11px]">
+                        <span className="font-bold text-emerald-300 block">KeshPin de Troco:</span>
+                        <span className="font-mono font-bold text-white">{changeVoucher.pin || changeVoucher.serial_number}</span>
+                        <span className="block text-slate-300">Valor: {formatMT(changeVoucher.amount_cents)} MT</span>
+                      </div>
+                    )}
+                    <button
+                      onClick={() => { setActiveToken(null); setChangeVoucher(null); }}
+                      className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold"
+                    >
+                      Novo Pagamento
+                    </button>
+                  </div>
+                )}
+
+                {/* Method C: Aproximação / Keshare Radar */}
+                {payMethod === 'radar' && (
+                  <div className="bg-slate-950 rounded-3xl p-8 text-center text-white space-y-5 relative overflow-hidden">
+                    <div className="relative flex items-center justify-center h-44">
+                      {radarActive && (
+                        <>
+                          <span className="absolute w-24 h-24 rounded-full border-2 border-emerald-400/70 animate-kesh-radar" />
+                          <span className="absolute w-24 h-24 rounded-full border-2 border-emerald-400/50 animate-kesh-radar-delay-1" />
+                          <span className="absolute w-24 h-24 rounded-full border-2 border-amber-300/40 animate-kesh-radar-delay-2" />
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setRadarActive((v) => !v)}
+                        className={`relative z-10 w-24 h-24 rounded-full flex flex-col items-center justify-center shadow-2xl transition-all active:scale-95 ${
+                          radarActive
+                            ? 'bg-emerald-500 text-slate-950 shadow-emerald-500/40'
+                            : 'bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/40'
+                        }`}
+                      >
+                        <Wifi className="w-8 h-8 mb-0.5" />
+                        <span className="text-[10px] font-black uppercase">{radarActive ? 'Ativo' : 'Ativar'}</span>
+                      </button>
+                    </div>
+                    <div>
+                      <p className="text-sm font-extrabold">
+                        {radarActive ? 'A procurar vendedor ou loja próxima...' : 'Keshare por Aproximação (NFC / QR)'}
+                      </p>
+                      <p className="text-xs text-slate-400 mt-1">
+                        {nfcSupported
+                          ? 'NFC disponível neste dispositivo. Aproxime do telemóvel do vendedor.'
+                          : 'No computador/iOS, mostre o QR ou digite o Código da Loja para concluir.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { setPayMethod('code'); setRadarActive(false); }}
+                      className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold transition"
+                    >
+                      Usar Código da Loja / Vendedor
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== MODE 2: MEU QR (VENDEDOR INFORMAL / PESSOAL) ==================== */}
+          {mode === 'myqr' && (
+            <div className="max-w-md mx-auto text-center space-y-5 animate-kesh-pop">
+              <div className="kesh-voucher-ticket rounded-3xl p-7 shadow-lg space-y-4">
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+                  <BadgeCheck className="w-3.5 h-3.5" />
+                  {roleLabel(user?.role || 'CONSUMER')}
+                </div>
+                <div>
+                  <h3 className="text-xl font-black text-slate-900">{user?.full_name || user?.username}</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">Mostre este QR ao cliente para receber Kesh na hora</p>
+                </div>
+
+                <div className="flex justify-center animate-kesh-float">
+                  <MinimalQRCode payload={myQrPayload} sizePx={200} />
+                </div>
+
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 flex items-center justify-between">
+                  <div className="text-left">
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Seu Código para Receber</span>
+                    <span className="text-lg font-mono font-black text-emerald-700">{sellerDisplayCode}</span>
+                  </div>
+                  <button
+                    onClick={() => copyText(sellerDisplayCode, 'myqr')}
+                    className="p-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition"
+                    title="Copiar código"
+                  >
+                    {myQrCopied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                <a
+                  href={whatsappReceiveLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-md transition"
+                >
+                  <Share2 className="w-4 h-4" />
+                  Partilhar Meu Código no WhatsApp
+                </a>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Ideal para vendedores informais, bancas, chapas, mercados e recebimentos pessoais sem taxas de levantamento.
+              </p>
+            </div>
+          )}
+
+          {/* ==================== MODE 3: RECEBER TOKEN 6D (COMERCIANTE) ==================== */}
+          {mode === 'receive' && canSell && (
+            <div className="space-y-6">
+              {consumedBanner && (
+                <div className="p-5 rounded-2xl bg-emerald-50 border-2 border-emerald-400 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm animate-kesh-pop">
+                  <div className="flex items-center gap-3">
+                    <CheckCircle2 className="w-10 h-10 text-emerald-600 flex-shrink-0" />
+                    <div>
+                      <p className="text-sm font-black text-emerald-900">
+                        Saldo Adicionado! +{formatMT(consumedBanner.amountCents)} MT
+                      </p>
+                      <p className="text-xs text-emerald-700">
+                        Token {consumedBanner.code} • Finalidade: <strong>{consumedBanner.purpose}</strong>
+                      </p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[10px] font-bold uppercase text-emerald-600 block">Novo Saldo da Loja</span>
+                    <span className="text-xl font-black text-emerald-900">{formatMT(consumedBanner.merchantBalanceCents)} MT</span>
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleConsumeToken} className="flex flex-col sm:flex-row gap-3 max-w-lg">
+                <input
+                  type="text"
+                  value={consumeInput}
+                  onChange={(e) => setConsumeInput(e.target.value)}
+                  placeholder="Digite o token de 6 dígitos (ex: 492817)"
+                  className="flex-1 px-4 py-3 rounded-2xl border border-slate-300 font-mono text-base tracking-widest"
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold shadow-md disabled:opacity-50 transition"
+                >
+                  {submitting ? 'A validar...' : 'Receber'}
+                </button>
+              </form>
+
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="text-xs font-extrabold uppercase text-slate-500">Últimos Recebimentos em Loja</h3>
+                  <button onClick={loadRecent} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                {recentTokens.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-4">Nenhum token consumido recentemente.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {recentTokens.map((t) => (
+                      <div key={t.id} className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between">
+                        <div>
+                          <p className="text-xs font-bold text-slate-800">{t.purpose}</p>
+                          <p className="text-[10px] font-mono text-slate-500">Token: {t.formatted_code}</p>
+                        </div>
+                        <span className="text-xs font-black text-emerald-600">+{formatMT(t.net_credited_cents || t.amount_cents)} MT</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ==================== MODE 4: REVENDEDOR RECARREGAR CONTAS ==================== */}
+          {mode === 'topup' && canSell && (
+            <div className="space-y-5 max-w-xl">
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                Como revendedor autorizado, pode transferir saldo diretamente para <strong>Clientes</strong>, <strong>Outros Agentes</strong> ou <strong>Lojas/Comerciantes</strong>.
+              </div>
+              {topupReceipt && (
+                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-xs text-emerald-900 space-y-1 animate-kesh-pop">
+                  <p className="font-black flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Recarga concluída!
+                  </p>
+                  <p>Destino: <strong>{topupReceipt.recipient_name}</strong> ({roleLabel(topupReceipt.recipient_role)}) — {topupReceipt.recipient_phone}</p>
+                  <p>Valor: <strong>{formatMT(topupReceipt.amount_cents)} MT</strong> • Finalidade: {topupReceipt.purpose}</p>
+                  <p>Seu novo saldo: <strong>{formatMT(topupReceipt.new_sender_balance_cents)} MT</strong></p>
+                </div>
+              )}
+              <form onSubmit={handleMerchantTopup} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    Telefone, Username ou Código Mãe (Cliente / Agente / Loja)
+                  </label>
+                  <input
+                    type="text"
+                    value={recipIdent}
+                    onChange={(e) => setRecipIdent(e.target.value)}
+                    placeholder="Ex: 841234567 ou KSH-AGENT-000123"
+                    className="w-full px-4 py-2.5 rounded-2xl border border-slate-300 text-sm font-mono"
+                    required
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Valor (MT)</label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={topupAmountMT}
+                      onChange={(e) => setTopupAmountMT(e.target.value)}
+                      className="w-full px-4 py-2.5 rounded-2xl border border-slate-300 text-sm font-bold"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">Finalidade</label>
+                    <input
+                      type="text"
+                      value={topupPurpose}
+                      onChange={(e) => setTopupPurpose(e.target.value)}
+                      className="w-full px-4 py-2.5 rounded-2xl border border-slate-300 text-sm"
+                      required
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-6 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-bold shadow-md disabled:opacity-50 flex items-center gap-2 transition"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>{submitting ? 'A transferir...' : 'Efetuar Recarga Direta'}</span>
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

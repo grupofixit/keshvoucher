@@ -1,0 +1,27 @@
+{
+  "name": "@grupofixit/keshvoucher-sdk",
+  "version": "1.0.0",
+  "description": "SDK Oficial KeshVoucher para Moçambique (Grupo FixIT, Limitada)",
+  "main": "dist/index.js",
+  "module": "dist/index.mjs",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc"
+  },
+  "keywords": [
+    "kesh",
+    "keshvoucher",
+    "mozambique",
+    "fintech",
+    "vouchers",
+    "mpesa",
+    "emola",
+    "payments"
+  ],
+  "author": "Grupo FixIT, Limitada <dev@grupofixit.co.mz>",
+  "license": "SEE LICENSE IN LICENSE",
+  "devDependencies": {
+    "typescript": "^5.4.5"
+  }
+}
+
