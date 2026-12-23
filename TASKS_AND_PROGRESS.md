@@ -463,3 +463,15 @@
   - Novo `NotificationBell.tsx` montado no `DashboardHeader.tsx` (polling 8s, badge de não lidas, marcar lida / todas).
   - Novo `DetailedHistorySection.tsx` (aba **`Histórico & Rastreio`**): pesquisa, filtros (`Todas`/`Entradas`/`Saídas`), *Quando / Quem / Onde / Motivo / Canal*, **fingerprint SHA-256 copiável** e **Recibo Rastreável** partilhável no **WhatsApp**.
   - `tsc --noEmit` no `web-portal/` passou com **0 erros**.
+
+
+---
+
+## 18. Correção de Autenticação JWT & Remoção de Fallbacks Falsos no Terminal POS
+
+### [2026-12-23] — Engenheiro Full-Stack
+- [x] **Correção de `AgentPOSTerminal.tsx` (`web-portal/components/AgentPOSTerminal.tsx`)**:
+  - Ligado `useAuth()` (`token`, `refreshProfile`) ao Terminal POS.
+  - Adicionado o cabeçalho `Authorization: Bearer <token>` e `X-Idempotency-Key` nas chamadas `POST /api/v1/pos/issue`, `POST /api/v1/pos/direct-topup` e `POST /api/v1/deposit-codes/fulfill`.
+  - Removidos os blocos `catch` de simulação silenciosa que geravam `mockPin`s aleatórios sem dígito verificador de Luhn e recibos falsos de recarga direta sem persistência na base de dados; agora erros reais da API são exibidos ao operador e o saldo é atualizado via `refreshProfile()`.
+  - `tsc --noEmit` no `web-portal/` passou com **0 erros**.

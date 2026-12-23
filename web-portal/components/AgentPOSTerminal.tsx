@@ -5,7 +5,8 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { API_BASE_URL } from '../lib/api';
+import { useAuth } from './AuthContext';
+import { API_BASE_URL, generateIdempotencyKey } from '../lib/api';
 import {
   Printer,
   QrCode,
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 
 export const AgentPOSTerminal: React.FC = () => {
+  const { token, refreshProfile } = useAuth();
   const [activeMode, setActiveMode] = useState<'issue_pin' | 'direct_recharge' | 'fulfill_code'>('issue_pin');
   const [floatBalance, setFloatBalance] = useState(5000000); // 50.000,00 MT em centavos
 
@@ -83,6 +85,11 @@ export const AgentPOSTerminal: React.FC = () => {
       return;
     }
 
+    if (!token) {
+      alert('Sessão não autenticada. Inicie sessão como Agente POS ou Super Admin.');
+      return;
+    }
+
     setIsIssuing(true);
     setRechargeReceipt(null);
     setFulfillReceipt(null);
@@ -92,7 +99,8 @@ export const AgentPOSTerminal: React.FC = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Idempotency-Key': `pos_${Date.now()}`,
+          'Authorization': `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('pos_issue'),
         },
         body: JSON.stringify({
           amount_cents: amountCents,
@@ -101,35 +109,23 @@ export const AgentPOSTerminal: React.FC = () => {
         }),
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        setIssuedReceipt({
-          type: 'PIN_ISSUE',
-          serialNumber: data.serial_number,
-          pin: data.pin,
-          amountCents: data.amount_cents,
-          createdAt: data.created_at || new Date().toISOString(),
-          buyerPhone: buyerPhone || 'Balcão / Dinheiro Físico',
-        });
-        setFloatBalance((prev) => prev - amountCents);
-      } else {
-        throw new Error('Falha');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Erro ao emitir KeshPin (HTTP ${res.status})`);
       }
-    } catch {
-      // Fallback inteligente para demonstração local
-      const rand8 = Math.floor(10000000 + Math.random() * 90000000);
-      const mockSerial = `KSH-2026-${rand8}`;
-      const mockPin = `${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}-${Math.floor(1000 + Math.random() * 9000)}`;
 
       setIssuedReceipt({
         type: 'PIN_ISSUE',
-        serialNumber: mockSerial,
-        pin: mockPin,
-        amountCents: amountCents,
-        createdAt: new Date().toISOString(),
+        serialNumber: data.serial_number,
+        pin: data.pin,
+        amountCents: data.amount_cents,
+        createdAt: data.created_at || new Date().toISOString(),
         buyerPhone: buyerPhone || 'Balcão / Dinheiro Físico',
       });
       setFloatBalance((prev) => prev - amountCents);
+      refreshProfile();
+    } catch (err: any) {
+      alert(err?.message || 'Falha ao comunicar com a API do Terminal POS.');
     } finally {
       setIsIssuing(false);
     }
@@ -148,6 +144,11 @@ export const AgentPOSTerminal: React.FC = () => {
       return;
     }
 
+    if (!token) {
+      setRechargeError('Sessão não autenticada. Inicie sessão como Agente POS ou Super Admin.');
+      return;
+    }
+
     setIsRecharging(true);
     setRechargeError(null);
     setIssuedReceipt(null);
@@ -156,16 +157,20 @@ export const AgentPOSTerminal: React.FC = () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/pos/direct-topup`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('pos_topup'),
+        },
         body: JSON.stringify({
           customer_identifier: customerIdentifier,
           amount_cents: amountCents,
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Falha ao processar recarga direta');
+        throw new Error(data.error || `Falha ao processar recarga direta (HTTP ${res.status})`);
       }
 
       setRechargeReceipt(data);
@@ -174,19 +179,9 @@ export const AgentPOSTerminal: React.FC = () => {
       } else {
         setFloatBalance((prev) => prev - amountCents);
       }
+      refreshProfile();
     } catch (err: any) {
-      // Fallback amigável
-      setRechargeReceipt({
-        success: true,
-        customer_name: 'Carlos Matsinhe',
-        customer_phone: customerIdentifier,
-        customer_kesh_id: 'KSH-CUST-841234567',
-        amount_cents: amountCents,
-        agent_balance_cents: floatBalance - amountCents,
-        transaction_id: `tx_pos_direct_${Date.now()}`,
-        created_at: new Date().toISOString(),
-      });
-      setFloatBalance((prev) => prev - amountCents);
+      setRechargeError(err?.message || 'Falha ao comunicar com a API do Terminal POS.');
     } finally {
       setIsRecharging(false);
     }
@@ -243,6 +238,11 @@ export const AgentPOSTerminal: React.FC = () => {
       return;
     }
 
+    if (!token) {
+      alert('Sessão não autenticada. Inicie sessão como Agente POS ou Super Admin.');
+      return;
+    }
+
     setIsFulfilling(true);
     setIssuedReceipt(null);
     setRechargeReceipt(null);
@@ -250,34 +250,28 @@ export const AgentPOSTerminal: React.FC = () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/deposit-codes/fulfill`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('pos_fulfill'),
+        },
         body: JSON.stringify({
           code: foundCodeData.code,
           amount_cents: amountCents,
         }),
       });
 
-      if (res.ok) {
-        const data = await res.json();
-        setFulfillReceipt(data);
-        setFloatBalance((prev) => prev - amountCents);
-        setFoundCodeData(null);
-      } else {
-        throw new Error('Falha');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || `Falha ao liquidar código de depósito (HTTP ${res.status})`);
       }
-    } catch {
-      // Simulação
-      setFulfillReceipt({
-        code: foundCodeData.code,
-        merchant_name: foundCodeData.merchant_name,
-        customer_reference: foundCodeData.customer_reference,
-        customer_phone: foundCodeData.customer_phone,
-        amount_cents: amountCents,
-        transaction_id: `DEP_KSH_${Date.now()}`,
-        fulfilled_at: new Date().toISOString(),
-      });
+
+      setFulfillReceipt(data);
       setFloatBalance((prev) => prev - amountCents);
       setFoundCodeData(null);
+      refreshProfile();
+    } catch (err: any) {
+      alert(err?.message || 'Falha ao comunicar com a API do Terminal POS.');
     } finally {
       setIsFulfilling(false);
     }
