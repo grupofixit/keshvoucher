@@ -52,16 +52,16 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
       items: [
         {
           id: 'cashin' as TabType,
-          label: 'Depositar / Extrato',
+          label: 'Depositar / Gerar PIN',
           icon: ArrowDownCircle,
-          badge: 'Top-Up',
+          badge: 'PIN',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
         {
           id: 'storepay' as TabType,
-          label: 'Pagar na Loja QR',
+          label: 'Transferir / Pagar',
           icon: QrCode,
-          badge: 'Cash App',
+          badge: 'QR / NFC',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
         {

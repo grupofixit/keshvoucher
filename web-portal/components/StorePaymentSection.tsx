@@ -693,7 +693,7 @@ export const StorePaymentSection: React.FC = () => {
             }`}
           >
             <QrCode className="w-4 h-4" />
-            <span>Meu QR (Receber)</span>
+            <span>Receber (QR / NFC)</span>
           </button>
 
           {canSell && (
@@ -805,7 +805,7 @@ export const StorePaymentSection: React.FC = () => {
                       payMethod === 'code' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'
                     }`}
                   >
-                    Código Loja
+                    Código / @user
                   </button>
                   <button
                     type="button"
@@ -823,7 +823,7 @@ export const StorePaymentSection: React.FC = () => {
                       payMethod === 'radar' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'
                     }`}
                   >
-                    <Wifi className="w-3.5 h-3.5" /> Aproximar
+                    <Wifi className="w-3.5 h-3.5" /> NFC / Aproximar
                   </button>
                 </div>
 
@@ -1019,7 +1019,7 @@ export const StorePaymentSection: React.FC = () => {
                           className="w-full py-2.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-200 text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 transition"
                         >
                           <XCircle className="w-4 h-4" />
-                          {cancellingToken ? 'A cancelar e devolver saldo...' : 'Cancelar e Devolver Saldo'}
+                          {cancellingToken ? 'A cancelar...' : 'Cancelar'}
                         </button>
                       )}
                       <button
@@ -1138,7 +1138,7 @@ export const StorePaymentSection: React.FC = () => {
                                   onClick={() => handleSendProximity(r)}
                                   className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shrink-0 disabled:opacity-50 transition"
                                 >
-                                  {isSending ? 'A enviar...' : 'Enviar Agora'}
+                                  {isSending ? 'A enviar...' : 'Enviar'}
                                 </button>
                               </div>
                             );
@@ -1208,9 +1208,9 @@ export const StorePaymentSection: React.FC = () => {
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase tracking-wider">
                     <Wifi className="w-3 h-3" /> Radar de Receção
                   </span>
-                  <h4 className="text-base font-black">Receber por Aproximação</h4>
+                  <h4 className="text-base font-black">Receber por NFC</h4>
                   <p className="text-[11px] text-slate-400">
-                    Fique visível para quem está com o radar ativo em &ldquo;Pagar → Aproximar&rdquo;.
+                    C2C, C2B, B2C e B2B: clientes, agentes e lojas podem transferir ou depositar em &ldquo;Enviar → NFC / Aproximar&rdquo;.
                   </p>
                 </div>
 
@@ -1307,7 +1307,7 @@ export const StorePaymentSection: React.FC = () => {
                         ? 'A ligar radar...'
                         : receiveRadarActive
                         ? 'Aguardar Pagamento... (Toque para parar)'
-                        : 'Aproximação (Receber)'}
+                        : 'Receber por NFC'}
                     </button>
                   </>
                 )}

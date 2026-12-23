@@ -28,6 +28,8 @@ export interface PinConfirmModalProps {
   pinType: 'TX' | 'SEND' | 'CARD';
   token: string | null;
   onConfirmed: (pin: string) => void | Promise<void>;
+  onDecline?: () => void | Promise<void>;
+  declineLabel?: string;
   onClose: () => void;
 }
 
@@ -46,6 +48,8 @@ export const PinConfirmModal: React.FC<PinConfirmModalProps> = ({
   pinType,
   token,
   onConfirmed,
+  onDecline,
+  declineLabel = 'Recusar',
   onClose,
 }) => {
   const [pin, setPin] = useState('');
@@ -152,87 +156,64 @@ export const PinConfirmModal: React.FC<PinConfirmModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden max-h-[95vh] overflow-y-auto"
+        className="w-full max-w-sm bg-white rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden max-h-[95vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Accent Header */}
-        <div className="bg-gradient-to-br from-slate-950 via-slate-900 to-emerald-950 px-5 sm:px-6 pt-5 pb-5 text-white relative">
+        {/* Clean Minimal Header */}
+        <div className="px-5 pt-4 pb-3 border-b border-slate-100 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <h2
+              id="pin-confirm-modal-title"
+              className="text-sm sm:text-base font-extrabold text-slate-900 truncate"
+            >
+              {title}
+            </h2>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="absolute right-4 top-4 p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white/80 hover:text-white transition"
+            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
             aria-label="Fechar"
           >
             <X className="w-4 h-4" />
           </button>
-
-          <div className="flex items-center gap-3 pr-10">
-            <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-6 h-6 text-emerald-300" />
-            </div>
-            <div>
-              <span className="text-[10px] font-black uppercase tracking-widest text-emerald-300 block">
-                Confirmação Segura • KeshVoucher
-              </span>
-              <h2
-                id="pin-confirm-modal-title"
-                className="text-base sm:text-lg font-black tracking-tight leading-snug"
-              >
-                {title}
-              </h2>
-            </div>
-          </div>
         </div>
 
-        {/* Transaction Summary Card (PayPal/Capitec Style) */}
-        <div className="px-5 sm:px-6 pt-4 pb-2 space-y-4">
-          <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 space-y-3">
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1.5">
-                <User className="w-3.5 h-3.5 text-slate-400" /> Para quem
-              </span>
-              <span className="text-xs sm:text-sm font-extrabold text-slate-900 text-right truncate max-w-[60%]">
+        {/* Compact Summary */}
+        <div className="px-5 pt-3.5 pb-2 space-y-3.5">
+          <div className="rounded-2xl bg-slate-50 border border-slate-200/70 p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500">Para</span>
+              <span className="text-xs sm:text-sm font-extrabold text-slate-900 text-right truncate max-w-[70%]">
                 {recipient}
               </span>
             </div>
 
-            <div className="h-px bg-slate-200/70" />
-
-            <div className="flex items-center justify-between gap-3">
-              <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1.5">
-                <Banknote className="w-3.5 h-3.5 text-emerald-600" /> Valor
-              </span>
-              <span className="text-lg sm:text-xl font-black text-emerald-700 tabular-nums">
-                {formatMT(amountCents)} <span className="text-xs font-extrabold">MT</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-500">Valor</span>
+              <span className="text-lg font-black text-emerald-700 tabular-nums">
+                {formatMT(amountCents)} <span className="text-xs font-bold">MT</span>
               </span>
             </div>
 
-            <div className="h-px bg-slate-200/70" />
-
-            <div className="flex items-start justify-between gap-3">
-              <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1.5 shrink-0">
-                <FileText className="w-3.5 h-3.5 text-slate-400" /> Finalidade
-              </span>
-              <span className="text-xs font-semibold text-slate-700 text-right leading-snug">
-                {purpose}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1.5">
-                <CalendarClock className="w-3.5 h-3.5 text-slate-400" /> Data/Hora
-              </span>
-              <span className="text-[11px] font-mono font-bold text-slate-600 tabular-nums">
-                {timestamp}
-              </span>
-            </div>
+            {purpose && (
+              <div className="flex items-start justify-between gap-2 pt-1 border-t border-slate-200/60">
+                <span className="text-[11px] font-semibold text-slate-400 shrink-0">Motivo</span>
+                <span className="text-[11px] font-medium text-slate-600 text-right leading-snug">
+                  {purpose}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* PIN Dots Display */}
-          <div className="text-center space-y-2.5">
-            <p className="text-xs font-bold text-slate-600 flex items-center justify-center gap-1.5">
+          <div className="text-center space-y-2">
+            <p className="text-xs font-semibold text-slate-600 flex items-center justify-center gap-1.5">
               <Lock className="w-3.5 h-3.5 text-emerald-600" />
-              Introduza o seu <span className="text-slate-900">{PIN_TYPE_LABELS[pinType]}</span> (4 dígitos)
+              PIN de 4 dígitos
             </p>
 
             <div className="flex items-center justify-center gap-3.5 py-1">
@@ -312,14 +293,25 @@ export const PinConfirmModal: React.FC<PinConfirmModalProps> = ({
 
           {/* Action Buttons */}
           <div className="flex items-center gap-2.5 pt-2 pb-4">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={verifying}
-              className="flex-1 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition disabled:opacity-50"
-            >
-              Cancelar
-            </button>
+            {onDecline ? (
+              <button
+                type="button"
+                onClick={() => void onDecline()}
+                disabled={verifying}
+                className="flex-1 py-3 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-xs sm:text-sm transition disabled:opacity-50"
+              >
+                {declineLabel}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={verifying}
+                className="flex-1 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs sm:text-sm transition disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void verifyAndConfirm(pin)}
@@ -328,11 +320,11 @@ export const PinConfirmModal: React.FC<PinConfirmModalProps> = ({
             >
               {verifying ? (
                 <>
-                  <Loader2 className="w-4 h-4 animate-spin" /> A validar PIN...
+                  <Loader2 className="w-4 h-4 animate-spin" /> A validar...
                 </>
               ) : (
                 <>
-                  <ShieldCheck className="w-4 h-4" /> Confirmar & Aprovar
+                  <ShieldCheck className="w-4 h-4" /> Confirmar
                 </>
               )}
             </button>

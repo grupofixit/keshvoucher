@@ -504,7 +504,7 @@ type SellerLookupResult struct {
 // LookupSellerByCode resolve o código de uma loja, agente ou vendedor informal (estilo $cashtag do Cash App)
 // antes da confirmação do pagamento, mascarando parcialmente o telefone.
 func (s *TopupService) LookupSellerByCode(ctx context.Context, rawCode string) (*SellerLookupResult, error) {
-	clean := strings.TrimSpace(rawCode)
+	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawCode), "@"))
 	if clean == "" {
 		return nil, errors.New("informe o código da loja, agente, username ou telefone")
 	}
@@ -519,6 +519,16 @@ func (s *TopupService) LookupSellerByCode(ctx context.Context, rawCode string) (
 		variations = []string{clean}
 	}
 
+	var keshIDCandidates []string
+	if len(digits) == 6 && isAllDigits(digits) {
+		keshIDCandidates = []string{
+			"KSH-CUST-" + digits,
+			"KSH-AGENT-" + digits,
+			"KSH-MERCH-" + digits,
+			"KSH-ADM-" + digits,
+		}
+	}
+
 	var res SellerLookupResult
 	var rawPhone string
 	err := s.pool.QueryRow(ctx, `
@@ -527,11 +537,17 @@ func (s *TopupService) LookupSellerByCode(ctx context.Context, rawCode string) (
 		       COALESCE(u.status = 'ACTIVE', TRUE)
 		FROM wallets w
 		LEFT JOIN users u ON u.id = w.user_id
-		WHERE (LOWER(u.kesh_id) = LOWER($2) OR LOWER(u.username) = LOWER($2) OR w.phone_number = ANY($1) OR u.phone_number = ANY($1))
+		WHERE (
+			LOWER(COALESCE(u.kesh_id, '')) = LOWER($2)
+			OR UPPER(COALESCE(u.kesh_id, '')) = ANY($3)
+			OR LOWER(COALESCE(u.username, '')) = LOWER($2)
+			OR w.phone_number = ANY($1)
+			OR u.phone_number = ANY($1)
+		)
 		  AND w.owner_type IN ('CONSUMER', 'AGENT', 'MERCHANT')
 		  AND w.is_active = TRUE
 		LIMIT 1
-	`, variations, clean).Scan(
+	`, variations, clean, keshIDCandidates).Scan(
 		&res.WalletID, &res.Name, &res.Role, &res.OwnerType, &res.KeshID, &rawPhone, &res.IsVerified,
 	)
 	if err != nil {

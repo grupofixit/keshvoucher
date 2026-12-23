@@ -6,7 +6,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from './AuthContext';
-import { API_BASE_URL, formatKeshIdDigits, formatMT } from '../lib/api';
+import { API_BASE_URL, formatKeshIdDigits, formatMT, formatMozPhoneLocal, formatUserHandle } from '../lib/api';
 import {
   User,
   Shield,
@@ -85,6 +85,7 @@ interface TxPinSettings {
 interface FullProfileData {
   id: string;
   username: string;
+  username_customized?: boolean;
   kesh_id: string;
   full_name: string;
   email: string;
@@ -106,7 +107,7 @@ interface FullProfileData {
 }
 
 export const UserProfileSection: React.FC = () => {
-  const { user, token, refreshToken, switchPersona } = useAuth();
+  const { user, token, refreshToken, switchPersona, refreshProfile } = useAuth();
   const [profile, setProfile] = useState<FullProfileData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [activeSubTab, setActiveSubTab] = useState<'profile' | 'security' | 'wallet' | 'personas'>('profile');
@@ -139,6 +140,21 @@ export const UserProfileSection: React.FC = () => {
   // Copiar ID Mãe
   const [copiedId, setCopiedId] = useState(false);
 
+  // Escolha única de @username personalizado (1x)
+  const [customUsernameInput, setCustomUsernameInput] = useState('');
+  const [isSavingUsername, setIsSavingUsername] = useState(false);
+
+  // Verificação de Perfil KYC
+  const [kycBiInput, setKycBiInput] = useState('');
+  const [kycBirthInput, setKycBirthInput] = useState('');
+  const [isVerifyingKyc, setIsVerifyingKyc] = useState(false);
+
+  // Cartões Virtuais (consulta e requisição pós-KYC)
+  const [virtualCard, setVirtualCard] = useState<any | null>(null);
+  const [cardKycComplete, setCardKycComplete] = useState(true);
+  const [cardMissingKyc, setCardMissingKyc] = useState<string[]>([]);
+  const [isRequestingCard, setIsRequestingCard] = useState(false);
+
   // PINs Transacionais & Preferências NFC Tap
   const [txSettings, setTxSettings] = useState<TxPinSettings | null>(null);
   const [activePinType, setActivePinType] = useState<'TX' | 'SEND' | 'CARD'>('TX');
@@ -170,7 +186,7 @@ export const UserProfileSection: React.FC = () => {
         setProfile(data);
         setEditFullName(data.full_name || '');
         setEditEmail(data.email || '');
-        setEditPhone(data.phone_number || '');
+        setEditPhone(formatMozPhoneLocal(data.phone_number) === '—' ? '' : formatMozPhoneLocal(data.phone_number));
         setEditBI(data.bi_number || '');
         setEditBirthDate(data.birth_date || '');
       } else {
@@ -248,11 +264,88 @@ export const UserProfileSection: React.FC = () => {
     }
   };
 
+  const fetchVirtualCard = async () => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/card/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data === 'object' && 'has_card' in data) {
+          setVirtualCard(data.has_card ? data.card : null);
+          setCardKycComplete(Boolean(data.kyc_complete));
+          setCardMissingKyc(Array.isArray(data.missing_kyc_fields) ? data.missing_kyc_fields : []);
+        } else {
+          setVirtualCard(data);
+        }
+      }
+    } catch {
+      // Silencioso
+    }
+  };
+
+  const handleVerifyKyc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSuccessMsg('');
+    setErrorMsg('');
+    setIsVerifyingKyc(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/account/verify-kyc`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          bi_number: kycBiInput.trim(),
+          birth_date: kycBirthInput.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Falha ao verificar KYC.');
+      }
+      setAccountStatus(data);
+      setSuccessMsg('Perfil KYC verificado com sucesso! Já pode requisitar o seu Cartão Virtual.');
+      await Promise.all([fetchProfile(), fetchVirtualCard(), refreshProfile()]);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao verificar KYC.');
+    } finally {
+      setIsVerifyingKyc(false);
+    }
+  };
+
+  const handleRequestVirtualCard = async () => {
+    if (!token || isRequestingCard) return;
+    setSuccessMsg('');
+    setErrorMsg('');
+    setIsRequestingCard(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/card/request`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Não foi possível emitir o cartão virtual.');
+      }
+      setVirtualCard(data);
+      setSuccessMsg('Cartão Virtual emitido e ativado com sucesso!');
+      await refreshProfile();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao pedir cartão virtual.');
+    } finally {
+      setIsRequestingCard(false);
+    }
+  };
+
   useEffect(() => {
     fetchProfile();
     fetchSessions();
     fetchTxPinSettings();
     fetchAccountStatus();
+    fetchVirtualCard();
   }, [token]);
 
   const showNotification = (msg: string, isErr = false) => {
@@ -475,6 +568,39 @@ export const UserProfileSection: React.FC = () => {
     setTimeout(() => setCopiedId(false), 1800);
   };
 
+  const handleSetCustomUsername = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSuccessMsg('');
+    setErrorMsg('');
+    const cleaned = customUsernameInput.trim().replace(/^@/, '').toLowerCase();
+    if (cleaned.length < 3) {
+      setErrorMsg('O @username deve ter pelo menos 3 caracteres.');
+      return;
+    }
+    setIsSavingUsername(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/auth/username`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ username: cleaned }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Falha ao definir @username.');
+      }
+      setCustomUsernameInput('');
+      setSuccessMsg(data.message || `@${cleaned} definido com sucesso!`);
+      await Promise.all([fetchProfile(), refreshProfile()]);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Erro ao definir @username.');
+    } finally {
+      setIsSavingUsername(false);
+    }
+  };
+
   // Alternar MFA
   const handleToggleMFA = async () => {
     try {
@@ -620,10 +746,12 @@ export const UserProfileSection: React.FC = () => {
                   )}
                 </button>
                 <span className="text-slate-400">
-                  @<strong className="text-slate-200">{profile?.username || 'user'}</strong>
+                  <strong className="text-slate-200">
+                    {formatUserHandle(profile?.username, profile?.kesh_id, profile?.phone_number)}
+                  </strong>
                 </span>
                 <span className="text-slate-400">
-                  {profile?.phone_number || '—'}
+                  {formatMozPhoneLocal(profile?.phone_number)}
                 </span>
               </div>
             </div>
@@ -642,7 +770,7 @@ export const UserProfileSection: React.FC = () => {
               className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg shadow-emerald-950/30 transition"
             >
               <Edit3 className="w-4 h-4" />
-              {isEditingProfile ? 'Cancelar Edição' : 'Editar Dados'}
+              {isEditingProfile ? 'Cancelar' : 'Editar'}
             </button>
           </div>
         </div>
@@ -657,7 +785,7 @@ export const UserProfileSection: React.FC = () => {
               }`}
           >
             <User className="w-4 h-4" />
-            Dados Cadastrais & KYC
+            Dados & KYC
           </button>
           <button
             onClick={() => setActiveSubTab('wallet')}
@@ -666,8 +794,8 @@ export const UserProfileSection: React.FC = () => {
                 : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
           >
-            <Wallet className="w-4 h-4" />
-            Carteira Kesh & Saldo
+            <CreditCard className="w-4 h-4" />
+            Cartões Virtuais
           </button>
           <button
             onClick={() => setActiveSubTab('security')}
@@ -814,8 +942,48 @@ export const UserProfileSection: React.FC = () => {
                   <strong className="text-sm text-slate-200">{profile?.email || 'Sem email cadastrado'}</strong>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60">
-                  <span className="text-slate-400 font-medium block mb-1">Telemóvel Moçambicano:</span>
-                  <strong className="text-sm text-slate-200 font-mono">{profile?.phone_number || '—'}</strong>
+                  <span className="text-slate-400 font-medium block mb-1">Telemóvel (9 dígitos):</span>
+                  <strong className="text-sm text-slate-200 font-mono">{formatMozPhoneLocal(profile?.phone_number)}</strong>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60 sm:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                    <span className="text-slate-400 font-medium">Identificador Público (@handle):</span>
+                    <strong className="text-sm font-mono text-emerald-400">
+                      {formatUserHandle(profile?.username, profile?.kesh_id, profile?.phone_number)}
+                    </strong>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mb-2">
+                    Pode ser encontrado por{' '}
+                    <span className="font-mono text-slate-300">@{formatMozPhoneLocal(profile?.phone_number)}</span>,{' '}
+                    <span className="font-mono text-slate-300">@{formatKeshIdDigits(profile?.kesh_id)}</span>{' '}
+                    ou pelo seu @username personalizado.
+                  </p>
+                  {profile?.username_customized ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-lg">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> @username personalizado (escolha única concluída)
+                    </span>
+                  ) : (
+                    <form onSubmit={handleSetCustomUsername} className="flex flex-col sm:flex-row gap-2 mt-2">
+                      <div className="relative flex-1">
+                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 font-mono text-xs">@</span>
+                        <input
+                          type="text"
+                          value={customUsernameInput}
+                          onChange={(e) => setCustomUsernameInput(e.target.value.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase())}
+                          maxLength={24}
+                          placeholder="meuuser (só pode escolher 1x)"
+                          className="w-full pl-7 pr-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={isSavingUsername || customUsernameInput.trim().length < 3}
+                        className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold transition whitespace-nowrap"
+                      >
+                        {isSavingUsername ? 'A guardar...' : 'Definir @user'}
+                      </button>
+                    </form>
+                  )}
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60">
                   <span className="text-slate-400 font-medium block mb-1">Documento de Identificação (BI):</span>
@@ -842,9 +1010,49 @@ export const UserProfileSection: React.FC = () => {
 
               <div className="space-y-3 text-xs">
                 <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/70">
-                  <span className="text-slate-300">Nível KYC:</span>
-                  <span className="font-bold text-emerald-400">Nível 2 (Biometria / BI)</span>
+                  <span className="text-slate-300">Verificação KYC:</span>
+                  <span
+                    className={`font-bold ${
+                      accountStatus?.verification_badge && accountStatus.verification_badge !== 'NONE'
+                        ? 'text-emerald-400'
+                        : 'text-amber-400'
+                    }`}
+                  >
+                    {accountStatus?.verification_badge && accountStatus.verification_badge !== 'NONE'
+                      ? 'Verificado ✓'
+                      : 'Pendente'}
+                  </span>
                 </div>
+                {(!accountStatus?.verification_badge || accountStatus.verification_badge === 'NONE') && (
+                  <form onSubmit={handleVerifyKyc} className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+                    <p className="text-[11px] font-bold text-amber-300">
+                      Complete o KYC para desbloquear o Cartão Virtual:
+                    </p>
+                    <input
+                      type="text"
+                      value={kycBiInput}
+                      onChange={(e) => setKycBiInput(e.target.value)}
+                      placeholder="Nº de BI / Passaporte"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white font-mono"
+                      required
+                    />
+                    <input
+                      type="text"
+                      value={kycBirthInput}
+                      onChange={(e) => setKycBirthInput(e.target.value)}
+                      placeholder="Data de Nascimento (DD/MM/AAAA)"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                      required
+                    />
+                    <button
+                      type="submit"
+                      disabled={isVerifyingKyc}
+                      className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                    >
+                      {isVerifyingKyc ? 'A verificar...' : 'Verificar KYC'}
+                    </button>
+                  </form>
+                )}
                 <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-800/70 border border-slate-700/70">
                   <span className="text-slate-300">Limite Diário de Vouchers:</span>
                   <span className="font-bold text-white font-mono">100.000,00 MT</span>
@@ -948,67 +1156,84 @@ export const UserProfileSection: React.FC = () => {
                   <Wallet className="w-6 h-6" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-300 uppercase tracking-wider">Carteira Digital Kesh</h3>
-                  <p className="text-xs text-slate-500">Moeda: Metical (1 Kesh = 1 MT)</p>
+                  <h3 className="text-sm font-bold text-slate-300 uppercase tracking-wider">Meus Cartões Virtuais</h3>
+                  <p className="text-xs text-slate-500">Gestão e emissão de Cartão Virtual Kesh (requer KYC completo)</p>
                 </div>
               </div>
               <span className="px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                {profile?.wallet_owner_type || 'CONSUMER'}
+                {virtualCard ? virtualCard.status : 'SEM CARTÃO'}
               </span>
             </div>
 
-            <div className="mb-8">
-              <span className="text-xs font-semibold text-slate-400 block mb-1">Saldo Disponível:</span>
-              <div className="flex items-baseline gap-2">
-                <span className="text-4xl sm:text-5xl font-black text-white tracking-tight">
-                  {formatMT(profile?.wallet_balance_cents || 0)}
-                </span>
-                <span className="text-xl font-bold text-emerald-400">MT</span>
+            {virtualCard ? (
+              <div className="space-y-4">
+                <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-950 via-slate-900 to-slate-950 border border-emerald-500/30 space-y-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-emerald-300 font-bold">Kesh Card Virtual</span>
+                    <span className="font-mono text-slate-300">{virtualCard.barcode_value}</span>
+                  </div>
+                  <p className="text-xl sm:text-2xl font-mono font-black text-white tracking-widest">
+                    {virtualCard.formatted_number || virtualCard.card_number}
+                  </p>
+                  <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+                    <span>{virtualCard.cardholder_name}</span>
+                    <span className="text-emerald-400 font-bold">
+                      Saldo: {formatMT(profile?.wallet_balance_cents || 0)} MT
+                    </span>
+                  </div>
+                </div>
               </div>
-              <p className="text-xs text-slate-500 font-mono mt-1">
-                Representação Atômica: <strong>{profile?.wallet_balance_cents || 0}</strong> centavos (int64)
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-4 border-t border-slate-800">
-              <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700/60">
-                <span className="text-slate-400 block mb-1">ID da Carteira:</span>
-                <span className="font-mono text-[11px] text-slate-300 break-all">{profile?.wallet_id}</span>
+            ) : (
+              <div className="py-6 space-y-4">
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Ainda não possui um Cartão Virtual ativo. Complete os seus dados de KYC (BI e Data de Nascimento) para pedir o seu cartão virtual.
+                </p>
+                {!cardKycComplete && cardMissingKyc.length > 0 && (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
+                    <strong>KYC pendente:</strong> {cardMissingKyc.join(', ')}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={handleRequestVirtualCard}
+                  disabled={isRequestingCard || !cardKycComplete}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-bold transition"
+                >
+                  {isRequestingCard ? 'A emitir...' : 'Pedir Cartão'}
+                </button>
               </div>
-              <div className="p-3 rounded-xl bg-slate-800/60 border border-slate-700/60">
-                <span className="text-slate-400 block mb-1">Titular Vinculado:</span>
-                <span className="font-bold text-white">{profile?.full_name}</span>
-              </div>
-            </div>
+            )}
           </div>
 
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
             <h3 className="text-sm font-bold text-white flex items-center gap-2">
               <CreditCard className="w-4 h-4 text-emerald-400" />
-              Operações da Carteira
+              Regras do Cartão Virtual
             </h3>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Utilize o seu saldo Kesh para emitir novos vouchers, pagar em sites parceiros ou carregar serviços móveis (Vodacom, Movitel, Tmcel, EDM).
+              O Cartão Virtual Kesh permite pagar e transferir por aproximação NFC ou código de barras em lojas, agentes e entre utilizadores (C2C, C2B, B2C, B2B) com aprovação por PIN de 4 dígitos.
             </p>
 
             <div className="space-y-3 pt-2">
               <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700 text-xs">
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-slate-300 font-semibold">Resgate de Vouchers (Split):</span>
-                  <span className="text-emerald-400 font-bold">Ativo</span>
+                  <span className="text-slate-300 font-semibold">Estado do KYC:</span>
+                  <span className={`font-bold ${cardKycComplete ? 'text-emerald-400' : 'text-amber-400'}`}>
+                    {cardKycComplete ? 'Completo' : 'Pendente'}
+                  </span>
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Como titular de conta verificada, tem direito ao troco automático em KeshPin.
+                  Apenas contas com KYC completo podem requisitar cartão virtual.
                 </p>
               </div>
 
               <div className="p-3 rounded-xl bg-slate-800/80 border border-slate-700 text-xs">
                 <div className="flex items-center justify-between mb-1">
                   <span className="text-slate-300 font-semibold">Canal USSD (*777#):</span>
-                  <span className="text-emerald-400 font-bold">{profile?.has_ussd_pin ? 'Habilitado' : 'Requer PIN'}</span>
+                  <span className="text-emerald-400 font-bold">{profile?.has_ussd_pin ? 'Ativo' : 'Requer PIN'}</span>
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Consulte saldo e compre vouchers diretamente do seu telemóvel sem gastar dados.
+                  Consulte saldo e compre vouchers diretamente do telemóvel.
                 </p>
               </div>
             </div>

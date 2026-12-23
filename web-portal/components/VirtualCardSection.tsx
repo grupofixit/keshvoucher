@@ -395,6 +395,9 @@ export const VirtualCardSection: React.FC = () => {
   const [pendingApprovals, setPendingApprovals] = useState<CardApprovalReq[]>([]);
   const [merchantRequests, setMerchantRequests] = useState<CardApprovalReq[]>([]);
   const [nearbyCards, setNearbyCards] = useState<NearbyNFCCard[]>([]);
+  const [kycComplete, setKycComplete] = useState(true);
+  const [missingKycFields, setMissingKycFields] = useState<string[]>([]);
+  const [requestingCard, setRequestingCard] = useState(false);
   const [loadingNearby, setLoadingNearby] = useState(false);
   const [pinSettings, setPinSettings] = useState<TxPinSettings | null>(null);
 
@@ -461,11 +464,46 @@ export const VirtualCardSection: React.FC = () => {
       const res = await fetch(`${API_BASE_URL}/api/v1/card/me`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (res.ok) setCard(await res.json());
+      if (res.ok) {
+        const data = await res.json();
+        if (data && typeof data === 'object' && 'has_card' in data) {
+          setCard(data.has_card ? data.card : null);
+          setKycComplete(Boolean(data.kyc_complete));
+          setMissingKycFields(Array.isArray(data.missing_kyc_fields) ? data.missing_kyc_fields : []);
+        } else {
+          setCard(data);
+        }
+      }
     } catch {
       // Ignore
     }
   }, [token]);
+
+  const handleRequestCard = async () => {
+    if (!token || requestingCard) return;
+    setRequestingCard(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/card/request`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Não foi possível pedir o cartão virtual.');
+      }
+      setCard(data);
+      setFeedback({ type: 'success', text: 'Cartão Virtual ativado com sucesso!' });
+      await refreshProfile();
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao pedir cartão virtual.',
+      });
+    } finally {
+      setRequestingCard(false);
+    }
+  };
 
   const loadPendingApprovals = useCallback(async () => {
     if (!token) return;
@@ -483,7 +521,7 @@ export const VirtualCardSection: React.FC = () => {
   }, [token]);
 
   const loadMerchantRequests = useCallback(async () => {
-    if (!token || !isMerchantOrAgent) return;
+    if (!token) return;
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/card/requests/merchant`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -495,10 +533,10 @@ export const VirtualCardSection: React.FC = () => {
     } catch {
       // Ignore
     }
-  }, [token, isMerchantOrAgent]);
+  }, [token]);
 
   const loadNearbyCards = useCallback(async () => {
-    if (!token || !isMerchantOrAgent) return;
+    if (!token) return;
     setLoadingNearby(true);
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/card/nearby-nfc`, {
@@ -513,17 +551,15 @@ export const VirtualCardSection: React.FC = () => {
     } finally {
       setLoadingNearby(false);
     }
-  }, [token, isMerchantOrAgent]);
+  }, [token]);
 
   useEffect(() => {
     loadCard();
     loadPendingApprovals();
     loadAccountStatus();
     loadPinSettings();
-    if (isMerchantOrAgent) {
-      loadMerchantRequests();
-      loadNearbyCards();
-    }
+    loadMerchantRequests();
+    loadNearbyCards();
   }, [
     loadCard,
     loadPendingApprovals,
@@ -531,7 +567,6 @@ export const VirtualCardSection: React.FC = () => {
     loadPinSettings,
     loadMerchantRequests,
     loadNearbyCards,
-    isMerchantOrAgent,
   ]);
 
   // Show horizontal card tip only for the first 5 views, persisted in localStorage
@@ -587,10 +622,10 @@ export const VirtualCardSection: React.FC = () => {
   useEffect(() => {
     const timer = setInterval(() => {
       loadPendingApprovals();
-      if (isMerchantOrAgent && tab === 'charge') loadMerchantRequests();
+      if (tab === 'charge') loadMerchantRequests();
     }, 3000);
     return () => clearInterval(timer);
-  }, [loadPendingApprovals, loadMerchantRequests, isMerchantOrAgent, tab]);
+  }, [loadPendingApprovals, loadMerchantRequests, tab]);
 
   const handleToggleFreeze = async () => {
     setTogglingFreeze(true);
@@ -782,7 +817,7 @@ export const VirtualCardSection: React.FC = () => {
                 disabled={decidingId === req.id}
                 className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-lg transition"
               >
-                <CheckCircle2 className="w-4 h-4" /> Aprovar Agora
+                <CheckCircle2 className="w-4 h-4" /> Aprovar
               </button>
             </div>
           </div>
@@ -804,26 +839,24 @@ export const VirtualCardSection: React.FC = () => {
                 : 'text-slate-500 hover:text-slate-700'
             }`}
           >
-            <CreditCard className="w-4 h-4" /> Meu Cartão Virtual Kesh
+            <CreditCard className="w-4 h-4" /> Meu Cartão
           </button>
 
-          {isMerchantOrAgent && (
-            <button
-              type="button"
-              onClick={() => {
-                setTab('charge');
-                setFeedback(null);
-                loadNearbyCards();
-              }}
-              className={`flex-1 py-3.5 px-2 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition ${
-                tab === 'charge'
-                  ? 'bg-white text-emerald-700 border-b-2 border-emerald-600'
-                  : 'text-slate-500 hover:text-slate-700'
-              }`}
-            >
-              <ScanLine className="w-4 h-4" /> Cobrar por Cartão (Agente / Loja)
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              setTab('charge');
+              setFeedback(null);
+              loadNearbyCards();
+            }}
+            className={`flex-1 py-3.5 px-2 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition ${
+              tab === 'charge'
+                ? 'bg-white text-emerald-700 border-b-2 border-emerald-600'
+                : 'text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            <ScanLine className="w-4 h-4" /> Cobrar / NFC
+          </button>
         </div>
 
         <div className="p-4 sm:p-6">
@@ -841,6 +874,37 @@ export const VirtualCardSection: React.FC = () => {
                 <AlertCircle className="w-4 h-4 shrink-0" />
               )}
               <span>{feedback.text}</span>
+            </div>
+          )}
+
+          {/* TAB 1: SEM CARTÃO AINDA (REQUISITAR APÓS KYC) */}
+          {tab === 'mycard' && !card && (
+            <div className="max-w-md mx-auto py-8 text-center space-y-4">
+              <div className="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto border border-emerald-200/80">
+                <CreditCard className="w-7 h-7" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 className="text-base font-extrabold text-slate-900">
+                  Ainda não tem Cartão Virtual
+                </h3>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  O Cartão Virtual Kesh é emitido mediante pedido após completar o seu KYC (BI e Data de Nascimento).
+                </p>
+              </div>
+              {!kycComplete && missingKycFields.length > 0 && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs text-left">
+                  <p className="font-bold mb-1">Complete o KYC no seu Perfil:</p>
+                  <p className="text-[11px]">{missingKycFields.join(', ')}</p>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleRequestCard}
+                disabled={requestingCard || !kycComplete}
+                className="px-6 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-200 disabled:text-slate-500 text-white text-sm font-bold transition shadow-sm"
+              >
+                {requestingCard ? 'A emitir...' : 'Pedir Cartão'}
+              </button>
             </div>
           )}
 
@@ -1035,7 +1099,7 @@ export const VirtualCardSection: React.FC = () => {
                       }`}
                     >
                       <Snowflake className="w-3.5 h-3.5" />
-                      {card.status === 'ACTIVE' ? 'Congelar Cartão' : 'Descongelar'}
+                      {card.status === 'ACTIVE' ? 'Congelar' : 'Ativar'}
                     </button>
                   </div>
                 </div>
@@ -1043,8 +1107,8 @@ export const VirtualCardSection: React.FC = () => {
             </div>
           )}
 
-          {/* TAB 2: AGENTE / LOJA COBRAR POR CARTÃO */}
-          {tab === 'charge' && isMerchantOrAgent && (
+          {/* TAB 2: COBRAR / TRANSFERIR POR CARTÃO / NFC (TODOS OS PERFIS) */}
+          {tab === 'charge' && (
             <div className="space-y-6">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <form onSubmit={handleSendChargeRequest} className="space-y-4">
@@ -1156,7 +1220,7 @@ export const VirtualCardSection: React.FC = () => {
                     disabled={sendingReq}
                     className="w-full py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-black shadow-lg disabled:opacity-50 transition"
                   >
-                    {sendingReq ? 'A enviar pedido...' : 'Enviar Pedido de Aprovação'}
+                    {sendingReq ? 'A enviar...' : 'Enviar pedido'}
                   </button>
                 </form>
 
@@ -1424,7 +1488,7 @@ export const VirtualCardSection: React.FC = () => {
       {/* Capitec-style PIN Confirmation Modal */}
       <PinConfirmModal
         isOpen={Boolean(approvalToConfirm)}
-        title="Aprovar Pagamento com Cartão"
+        title="Confirmar Pagamento"
         recipient={approvalToConfirm?.merchant_name || ''}
         amountCents={approvalToConfirm?.amount_cents || 0}
         purpose={approvalToConfirm?.purpose || ''}

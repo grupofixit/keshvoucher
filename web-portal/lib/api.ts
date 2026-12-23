@@ -31,6 +31,42 @@ export function formatKeshIdDigits(keshId?: string | null): string {
 }
 
 /**
+ * Strips the +258 / 258 Mozambique country prefix so numbers display cleanly
+ * as 9 local digits (e.g. "+258841112233" -> "841112233").
+ */
+export function formatMozPhoneLocal(phone?: string | null): string {
+  if (!phone) return '—';
+  const digits = phone.replace(/\D/g, '');
+  if (digits.startsWith('258') && digits.length === 12) {
+    return digits.slice(3);
+  }
+  return digits || phone.trim();
+}
+
+/**
+ * Formats the user's public @handle:
+ * - Uses custom username if present and not a raw phone number
+ * - Otherwise falls back to the 6-digit ID Mãe (never "@user" or "@+258...")
+ */
+export function formatUserHandle(
+  username?: string | null,
+  keshId?: string | null,
+  phone?: string | null
+): string {
+  const cleanUser = (username || '').trim().replace(/^@/, '');
+  const looksLikePhone = /^\+?258\d{9}$/.test(cleanUser) || /^8\d{8}$/.test(cleanUser);
+  if (cleanUser && !looksLikePhone && cleanUser.toLowerCase() !== 'user') {
+    return `@${cleanUser}`;
+  }
+  const idDigits = formatKeshIdDigits(keshId);
+  if (idDigits !== '—') {
+    return `@${idDigits}`;
+  }
+  const localPhone = formatMozPhoneLocal(phone);
+  return localPhone !== '—' ? `@${localPhone}` : '@kesh';
+}
+
+/**
  * Keeps the first word complete and masks interior characters of every
  * remaining word with '*', preserving only the first and last letter.
  * Example: "Abdu Assane Adamo Domingos" -> "Abdu A****e A***o D******s"

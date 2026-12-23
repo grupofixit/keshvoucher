@@ -78,6 +78,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [token]);
 
+  // Atualização automática de saldo a cada 15s + sincronização imediata via Handshake/Notificação
+  useEffect(() => {
+    if (!token) return;
+
+    const syncBalance = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void refreshProfile();
+    };
+
+    const onBalanceSync = () => {
+      void refreshProfile();
+    };
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        void refreshProfile();
+      }
+    };
+
+    window.addEventListener('kesh:balance-sync', onBalanceSync);
+    document.addEventListener('visibilitychange', onVisibility);
+    const balanceTimer = window.setInterval(syncBalance, 15000);
+
+    return () => {
+      window.removeEventListener('kesh:balance-sync', onBalanceSync);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(balanceTimer);
+    };
+  }, [token]);
+
   // Monitorizar atividade do utilizador (idle timeout 5min + refresh proativo 10min)
   useEffect(() => {
     if (!token) return;
@@ -135,6 +165,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(data.user);
         setBalanceCents(data.balance_cents || 0);
         localStorage.setItem('kesh_user_profile', JSON.stringify(data.user));
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('kesh:refresh-notifications'));
+        }
       } else if (res.status === 401 && refreshToken) {
         // Tentar renovar token
         await handleRefreshToken();

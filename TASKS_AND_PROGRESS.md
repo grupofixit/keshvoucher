@@ -571,3 +571,91 @@
   - Consulta pública `GET /api/v1/payment-links/{slug}` com exibição do montante em `MT`, título, descrição, estado (`ATIVO`, `PAGO`, `EXPIRED`) e validade.
   - **Login inline rápido** caso o navegador/utilizador ainda não tenha sessão ativa (`POST /api/v1/auth/login`), seguido de pagamento idempotente (`POST /api/v1/payment-links/{slug}/pay` com `Authorization: Bearer` e `X-Idempotency-Key`) e recibo de confirmação.
   - Alinhamento do contrato JSON: lê `data.payment_link` (retornado pelo Go backend) e corrige `expires_hours` em `web-portal/components/PillarsHubSection.tsx` (antes enviava `expires_in_hours`).
+
+
+---
+
+## 23. Notificações Pós-Transação Completas & Popup Global com PIN para Cartões Virtuais
+
+### [2026-12-23] — Engenheiro Full-Stack
+- [x] **Notificações em Todas as Transações (`backend/cmd/server/main.go`, `AuthContext.tsx`, `NotificationBell.tsx`)**:
+  - Adicionadas chamadas `topupSvc.CreateNotification(...)` nas rotas `POST /api/v1/vouchers/gift`, `POST /api/v1/vouchers/merge`, `POST /api/v1/payment-links/{slug}/pay`, `POST /api/v1/pos/issue`, `POST /api/v1/pos/direct-topup` e `POST /api/v1/admin/agents/float-topup` (notificando emissor/remetente e destinatário quando aplicável).
+  - `AuthContext.refreshProfile()` dispara `kesh:refresh-notifications` e `NotificationBell.tsx` escuta esse evento para atualizar o sino imediatamente após cada transação.
+- [x] **Popup Global com PIN para Transações de Cartão Virtual (`GlobalCardApprovalModal.tsx`, `PinConfirmModal.tsx`, `DashboardLayout.tsx`, `main.go`)**:
+  - `POST /api/v1/card/approvals/{id}/decide` agora exige `pin` de 4 dígitos obrigatório quando `decision == "APPROVED"`.
+  - Criado `GlobalCardApprovalModal.tsx` montado em `DashboardLayout.tsx` (polling 3s a `/api/v1/card/approvals/pending`), abrindo automaticamente o `PinConfirmModal` (`pinType="CARD"`) em qualquer ecrã da aplicação com resumo da transação, botão **Recusar** e teclado de **PIN de 4 dígitos** para aprovar.
+
+
+---
+
+## 24. Sincronização Automática de Saldo (15s + Gatilho por Notificação de Handshake)
+
+### [2026-12-23] — Engenheiro Full-Stack
+- [x] **Sincronização Contínua no Receptor (`AuthContext.tsx`, `NotificationBell.tsx`)**:
+  - `AuthContext.tsx` passou a executar `refreshProfile()` automaticamente a cada **15 segundos** (`setInterval(..., 15000)`), ao regressar ao separador (`visibilitychange`) e sempre que o evento `kesh:balance-sync` for disparado (sem interferir no temporizador de inatividade de 5 minutos).
+  - `NotificationBell.tsx` deteta a chegada de uma nova notificação não lida (ex.: transferência recebida via `ExecuteHandshakeTransfer` / `CREDIT`) e dispara `kesh:balance-sync` para atualizar o saldo do recetor de imediato.
+  - `tsc --noEmit` no `web-portal/` passou com **0 erros**.
+
+
+---
+
+## 25. Garantia Universal de ID Mãe, Telefone Local sem `+258` no Frontend & `@username` Personalizável (1x)
+
+### [2026-12-23] — Engenheiro Full-Stack
+- [x] **Backfill Automático de `kesh_id` (`backend/internal/database/migrations.go`)**:
+  - Adicionada coluna `users.username_customized BOOLEAN NOT NULL DEFAULT FALSE`.
+  - Adicionada função `backfillMissingKeshIDs` executada em `RunMigrationsWithEnv`, garantindo `kesh_id` de 6 dígitos para todos os utilizadores existentes (incluindo `KSH-MERCH-700001` para Elephant Bet e `KSH-AGENT-600001` para Agente Maxixe).
+- [x] **Escolha Única de `@username` & Normalização `+258` (`backend/internal/auth/service.go`, `backend/cmd/server/main.go`)**:
+  - Novo método `SetCustomUsername` e endpoint `PUT /api/v1/auth/username`: permite definir `@username` personalizado (`3–24` chars, `[a-z0-9_]`, com pelo menos uma letra) **apenas 1 vez** (`username_customized = TRUE`).
+  - `UpdateProfile` normaliza automaticamente números locais de 9 dígitos (`8XXXXXXXX`) para `+2588XXXXXXXX` na base de dados.
+- [x] **Resolução Universal com `@` (`backend/internal/topup/handshake.go`, `backend/internal/topup/storepay.go`)**:
+  - `ExecuteHandshakeTransfer` e `LookupSellerByCode` removem o prefixo `@` opcional e resolvem o mesmo utilizador por `@841112233` (telefone local), `@meuuser` (username personalizado) ou `@000000` (6 dígitos do ID Mãe).
+- [x] **Exibição Limpa no Frontend (`web-portal/lib/api.ts`, `UserProfileSection.tsx`, `UserDropdown.tsx`)**:
+  - Novos helpers `formatMozPhoneLocal` (oculta `+258` na UI) e `formatUserHandle` (exibe `@username` personalizado ou `@<6 dígitos do ID Mãe>`, nunca `@user` nem `@+258...`).
+  - Adicionado formulário em `UserProfileSection.tsx` para escolha única (1x) do `@username` personalizado.
+
+
+---
+
+## 26. Simplificação de Popup/Botões, Notificações Clicáveis, Cartão Virtual pós-KYC & NFC Universal (C2C/C2B/B2C/B2B)
+
+### [2026-12-23] — Engenheiro Full-Stack
+- [x] **Cartão Virtual sob Pedido & KYC Obrigatório (`backend/internal/topup/virtual_card.go`, `main.go`, `VirtualCardSection.tsx`, `UserProfileSection.tsx`)**:
+  - `GET /api/v1/card/me` deixou de criar cartão automaticamente; devolve `{ has_card, card, kyc_complete, missing_kyc_fields }`.
+  - Novo endpoint `POST /api/v1/card/request` (`RequestVirtualCard`): valida KYC completo (Nome, BI e Data de Nascimento) antes de emitir o cartão virtual.
+  - No Perfil (`UserProfileSection.tsx`), a aba `Carteira Kesh & Saldo` foi substituída por **`Cartões Virtuais`** com lista de cartões ativos e botão **`Pedir Cartão`** pós-KYC.
+- [x] **Popup Natural & Botões Concisos (`PinConfirmModal.tsx`, `VirtualCardSection.tsx`, `StorePaymentSection.tsx`, `GlobalCardApprovalModal.tsx`)**:
+  - Removido o cabeçalho escuro grande do `PinConfirmModal`, substituído `"Para quem"` por `"Para"`, conteúdo compactado e botões encurtados (`Confirmar`, `Enviar pedido`, `Aprovar`, `Congelar`, `Editar`, `Definir @user`, `Cancelar`, `Enviar`).
+- [x] **Notificações Legíveis & Clicáveis (`NotificationBell.tsx`)**:
+  - Categorias técnicas traduzidas para rótulos legíveis (`CARD_APPROVAL` → `Pagamento a Cartão`, `HANDSHAKE` → `Transferência`, `PROXIMITY` → `NFC / Aproximação`, `CREDIT` → `Entrada`, `DEBIT` → `Saída`, `TRANSACTION` → `Transação`).
+  - Clicar numa notificação abre modal de **Resumo Detalhado da Transação** com Emissor, Recetor, Valor, Motivo, Canal, Data e Referência/Fingerprint.
+- [x] **NFC & Transferência Universal (`main.go`, `VirtualCardSection.tsx`, `StorePaymentSection.tsx`)**:
+  - `POST /api/v1/card/request-payment`, `GET /api/v1/card/requests/merchant` e a aba `Cobrar / NFC` libertados para todos os perfis autenticados (C2C, C2B, B2C, B2B).
+  - Fluxo `Transferir (Enviar ↔ Receber)` com `Receber por NFC` e `NFC / Aproximar` disponível para Clientes, Agentes e Lojas.
+
+
+---
+
+## 27. Conversão de Saldo da Carteira em KeshPin & Verificação de Perfil (KYC)
+
+### [2026-12-23] — Engenheiro Full-Stack
+- [x] **Conversão de Saldo da Carteira → KeshPin (`backend/cmd/server/main.go`, `web-portal/components/WalletCashInSection.tsx`)**:
+  - Novo endpoint `POST /api/v1/wallet/convert-to-pin` (autenticado com JWT e `X-Idempotency-Key`): debita a carteira do utilizador e emite um KeshPin real de 16 dígitos (Luhn) do montante escolhido, com notificação imediata.
+  - Nova aba **`Gerar KeshPin`** em `WalletCashInSection.tsx` com atalhos de valor (`50`, `100`, `250`, `500`, `1000 MT`), valor livre, cópia do PIN e partilha via WhatsApp.
+- [x] **Verificação de Perfil (KYC) & Verificação Retroativa (`backend/internal/topup/ecosystem.go`, `migrations.go`, `main.go`, `UserProfileSection.tsx`)**:
+  - Novo método `VerifyUserProfileKYC` e endpoint `POST /api/v1/account/verify-kyc` (BI + Data de Nascimento) com notificação e desbloqueio imediato do Cartão Virtual.
+  - Backfill automático em `migrations.go` e aplicado na base de dados `keshvoucher_db` verificando todos os perfis que já possuem KYC/papel autorizado (`IDENTITY_VERIFIED`, `PRO_VERIFIED`, `BUSINESS_VERIFIED`).
+  - Formulário **`Verificar KYC`** adicionado no cartão de Conformidade do Perfil quando o utilizador ainda está pendente.
+
+
+---
+
+## 28. Página Modelo Dedicada de Detalhe de Transação (`/transactions/[id]`)
+
+### [2026-12-23] — Engenheiro Full-Stack
+- [x] **Nova Rota Modelo (`web-portal/app/transactions/[id]/page.tsx`)**:
+  - Criada página dedicada para exibir o recibo e resumo completo de qualquer transação (Valor em `MT`, Emissor, Recetor, Motivo, Taxa, Canal, Data/Hora, Referência/Fingerprint copiável, Timeline de Rastreio via `/api/v1/wallet/transactions/{id}/tracking`, Imprimir e Partilhar no WhatsApp).
+- [x] **Notificações direcionam para `/transactions/[id]` (`web-portal/components/NotificationBell.tsx`)**:
+  - Removido o popup que ficava cortado dentro do `DashboardHeader` com `backdrop-blur`.
+  - Ao clicar em qualquer notificação, o utilizador é direcionado para `/transactions/[id]` via `router.push(...)` com pré-carregamento instantâneo via `sessionStorage`.
+  - `tsc --noEmit` no `web-portal/` passou com **0 erros**.

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -86,6 +87,15 @@ func main() {
 		}
 		var uid string
 		_ = db.Pool.QueryRow(c, "SELECT COALESCE(user_id::text, '') FROM wallets WHERE id = $1", walletID).Scan(&uid)
+		return uid
+	}
+	lookupUserIDByPhone := func(c context.Context, phone string) string {
+		clean := strings.TrimSpace(phone)
+		if clean == "" {
+			return ""
+		}
+		var uid string
+		_ = db.Pool.QueryRow(c, "SELECT id::text FROM users WHERE phone_number = $1 LIMIT 1", clean).Scan(&uid)
 		return uid
 	}
 	lookupUserIDByPhoneOrIdent := func(c context.Context, ident string) string {
@@ -334,6 +344,30 @@ func main() {
 					_ = json.NewEncoder(w).Encode(map[string]string{"status": "success", "message": "Perfil atualizado com sucesso"})
 				})
 
+				// Escolha única (1x) de @username personalizado
+				prot.Put("/username", func(w http.ResponseWriter, r *http.Request) {
+					claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+					var req struct {
+						Username string `json:"username"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+						return
+					}
+					saved, err := authSvc.SetCustomUsername(r.Context(), claims.UserID, req.Username)
+					if err != nil {
+						writeJSONError(w, http.StatusBadRequest, err.Error())
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]interface{}{
+						"status":              "success",
+						"username":            saved,
+						"username_customized": true,
+						"message":             fmt.Sprintf("@%s definido com sucesso!", saved),
+					})
+				})
+
 				// Alteração de Senha do Portal Web
 				prot.Post("/change-password", func(w http.ResponseWriter, r *http.Request) {
 					claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
@@ -512,6 +546,22 @@ func main() {
 						writeJSONError(w, http.StatusBadRequest, err.Error())
 						return
 					}
+					topupSvc.CreateNotification(
+						r.Context(),
+						claims.UserID,
+						"Gift Voucher emitido",
+						fmt.Sprintf("Emitiste um Gift Voucher de %.2f MT (Série %s).", float64(req.AmountCents)/100, res.Voucher.SerialNumber),
+						"DEBIT",
+					)
+					if recUID := lookupUserIDByPhone(r.Context(), req.RecipientPhone); recUID != "" && recUID != claims.UserID {
+						topupSvc.CreateNotification(
+							r.Context(),
+							recUID,
+							"Gift Voucher recebido",
+							fmt.Sprintf("Recebeste um Gift Voucher de %.2f MT (Série %s).", float64(req.AmountCents)/100, res.Voucher.SerialNumber),
+							"CREDIT",
+						)
+					}
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusCreated)
 					_ = json.NewEncoder(w).Encode(res)
@@ -539,6 +589,13 @@ func main() {
 						writeJSONError(w, http.StatusBadRequest, err.Error())
 						return
 					}
+					topupSvc.CreateNotification(
+						r.Context(),
+						claims.UserID,
+						"KeshPins combinados (Merge)",
+						fmt.Sprintf("Combinaste %d KeshPins num total de %.2f MT.", len(req.Pins), float64(res.TotalAmountCents)/100),
+						"CREDIT",
+					)
 					w.Header().Set("Content-Type", "application/json")
 					_ = json.NewEncoder(w).Encode(res)
 				})
@@ -643,6 +700,57 @@ func main() {
 		// --- CARTEIRA DO UTILIZADOR: CASH-IN / TOP-UP & EXTRATO ---
 		v1.Route("/wallet", func(wal chi.Router) {
 			wal.Use(authMid.UserAuthMiddleware)
+
+			// Converter saldo da carteira em KeshPin do montante escolhido pelo utilizador
+			wal.Post("/convert-to-pin", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				if claims.WalletID == "" {
+					writeJSONError(w, http.StatusBadRequest, "carteira do utilizador não encontrada")
+					return
+				}
+				var req struct {
+					AmountCents    int64  `json:"amount_cents"`
+					RecipientPhone string `json:"recipient_phone"`
+					ExpiresInDays  int    `json:"expires_in_days"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				if req.AmountCents <= 0 {
+					writeJSONError(w, http.StatusBadRequest, "o montante deve ser superior a zero")
+					return
+				}
+				var userPhone string
+				_ = db.Pool.QueryRow(r.Context(), "SELECT COALESCE(phone_number, '') FROM users WHERE id = $1", claims.UserID).Scan(&userPhone)
+				recPhone := strings.TrimSpace(req.RecipientPhone)
+				if recPhone == "" {
+					recPhone = userPhone
+				}
+				res, err := voucherSvc.IssueVoucher(r.Context(), voucher.IssueVoucherParams{
+					IssuerWalletID: claims.WalletID,
+					AmountCents:    req.AmountCents,
+					VoucherType:    "STANDARD_KESH",
+					BuyerPhone:     userPhone,
+					RecipientPhone: recPhone,
+					ExpiresInDays:  req.ExpiresInDays,
+					IdempotencyKey: r.Header.Get("X-Idempotency-Key"),
+				})
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				topupSvc.CreateNotification(
+					r.Context(),
+					claims.UserID,
+					"Saldo convertido em KeshPin",
+					fmt.Sprintf("Converteste %.2f MT da carteira em KeshPin (Série %s).", float64(req.AmountCents)/100, res.SerialNumber),
+					"DEBIT",
+				)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(res)
+			})
 
 			// Depósito via KeshPin na Carteira Virtual
 			wal.Post("/topup/voucher", func(w http.ResponseWriter, r *http.Request) {
@@ -918,6 +1026,26 @@ func main() {
 				_ = json.NewEncoder(w).Encode(status)
 			})
 
+			// Verificação de Perfil KYC (BI + Data de Nascimento)
+			acc.Post("/verify-kyc", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					BINumber  string `json:"bi_number"`
+					BirthDate string `json:"birth_date"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				st, err := topupSvc.VerifyUserProfileKYC(r.Context(), claims.UserID, req.BINumber, req.BirthDate)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(st)
+			})
+
 			acc.Post("/upgrade-request", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
 				var req struct {
@@ -993,6 +1121,22 @@ func main() {
 				if err != nil {
 					writeJSONError(w, http.StatusBadRequest, err.Error())
 					return
+				}
+				topupSvc.CreateNotification(
+					r.Context(),
+					claims.UserID,
+					"Payment Link pago",
+					fmt.Sprintf("Pagaste %.2f MT para '%s'.", float64(link.AmountCents)/100, link.Title),
+					"DEBIT",
+				)
+				if creatorUID := lookupUserIDByWallet(r.Context(), link.MerchantWalletID); creatorUID != "" && creatorUID != claims.UserID {
+					topupSvc.CreateNotification(
+						r.Context(),
+						creatorUID,
+						"Payment Link recebido",
+						fmt.Sprintf("Recebeste %.2f MT pelo link '%s'.", float64(link.AmountCents)/100, link.Title),
+						"CREDIT",
+					)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1422,14 +1566,32 @@ func main() {
 
 			vc.Get("/me", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
-				var fullName string
-				_ = db.Pool.QueryRow(r.Context(), "SELECT full_name FROM users WHERE id = $1", claims.UserID).Scan(&fullName)
-				card, err := topupSvc.GetOrCreateVirtualCard(r.Context(), claims.UserID, claims.WalletID, fullName)
+				card, err := topupSvc.GetUserVirtualCard(r.Context(), claims.UserID)
 				if err != nil {
 					writeJSONError(w, http.StatusInternalServerError, err.Error())
 					return
 				}
+				kycComplete, missingFields, _ := topupSvc.CheckCardKYCEligibility(r.Context(), claims.UserID)
 				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"has_card":           card != nil,
+					"card":               card,
+					"kyc_complete":       kycComplete,
+					"missing_kyc_fields": missingFields,
+				})
+			})
+
+			vc.Post("/request", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var fullName string
+				_ = db.Pool.QueryRow(r.Context(), "SELECT full_name FROM users WHERE id = $1", claims.UserID).Scan(&fullName)
+				card, err := topupSvc.RequestVirtualCard(r.Context(), claims.UserID, claims.WalletID, fullName)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
 				_ = json.NewEncoder(w).Encode(card)
 			})
 
@@ -1477,7 +1639,11 @@ func main() {
 					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
 					return
 				}
-				if req.Decision == "APPROVED" && req.Pin != "" {
+				if req.Decision == "APPROVED" {
+					if strings.TrimSpace(req.Pin) == "" {
+						writeJSONError(w, http.StatusBadRequest, "PIN de 4 dígitos obrigatório para aprovar pagamento com cartão virtual")
+						return
+					}
 					valid, err := topupSvc.VerifyTxPin(r.Context(), claims.UserID, "CARD", req.Pin)
 					if err != nil {
 						writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -1536,7 +1702,8 @@ func main() {
 				})
 			})
 
-			vc.With(auth.RequireRole("AGENT_POS", "MERCHANT_ADMIN", "SUPER_ADMIN")).Post("/request-payment", func(w http.ResponseWriter, r *http.Request) {
+			// Disponível para todos os perfis autenticados (B2B, B2C, C2B, C2C via Cartão/NFC)
+			vc.Post("/request-payment", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
 				var req struct {
 					CardIdentifier string `json:"card_identifier"`
@@ -1564,7 +1731,7 @@ func main() {
 				_ = json.NewEncoder(w).Encode(created)
 			})
 
-			vc.With(auth.RequireRole("AGENT_POS", "MERCHANT_ADMIN", "SUPER_ADMIN")).Get("/requests/merchant", func(w http.ResponseWriter, r *http.Request) {
+			vc.Get("/requests/merchant", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
 				list, err := topupSvc.ListMerchantCardRequests(r.Context(), claims.WalletID, 20)
 				if err != nil {
@@ -1756,6 +1923,27 @@ func main() {
 						writeJSONError(w, http.StatusBadRequest, err.Error())
 						return
 					}
+					claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+					topupSvc.CreateNotification(
+						r.Context(),
+						claims.UserID,
+						"KeshPin emitido no POS",
+						fmt.Sprintf("Emitiste um KeshPin de %.2f MT (Série %s).", float64(req.AmountCents)/100, res.SerialNumber),
+						"DEBIT",
+					)
+					targetPhone := req.RecipientPhone
+					if targetPhone == "" {
+						targetPhone = req.BuyerPhone
+					}
+					if recUID := lookupUserIDByPhone(r.Context(), targetPhone); recUID != "" && recUID != claims.UserID {
+						topupSvc.CreateNotification(
+							r.Context(),
+							recUID,
+							"KeshPin recebido",
+							fmt.Sprintf("Recebeste um KeshPin de %.2f MT emitido pelo agente (Série %s).", float64(req.AmountCents)/100, res.SerialNumber),
+							"CREDIT",
+						)
+					}
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusCreated)
 					_ = json.NewEncoder(w).Encode(res)
@@ -1780,6 +1968,25 @@ func main() {
 					if err != nil {
 						writeJSONError(w, http.StatusBadRequest, err.Error())
 						return
+					}
+					claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+					topupSvc.CreateNotification(
+						r.Context(),
+						claims.UserID,
+						"Recarga direta POS efetuada",
+						fmt.Sprintf("Recarregaste %.2f MT para %s (%s).", float64(req.AmountCents)/100, res.CustomerName, res.CustomerKeshID),
+						"DEBIT",
+					)
+					var custUID string
+					_ = db.Pool.QueryRow(r.Context(), "SELECT id::text FROM users WHERE kesh_id = $1 LIMIT 1", res.CustomerKeshID).Scan(&custUID)
+					if custUID != "" && custUID != claims.UserID {
+						topupSvc.CreateNotification(
+							r.Context(),
+							custUID,
+							"Saldo recebido via Agente POS",
+							fmt.Sprintf("Recebeste %.2f MT na tua carteira Kesh.", float64(req.AmountCents)/100),
+							"CREDIT",
+						)
 					}
 					w.Header().Set("Content-Type", "application/json")
 					_ = json.NewEncoder(w).Encode(res)
@@ -2215,6 +2422,15 @@ func main() {
 				if err != nil {
 					writeJSONError(w, http.StatusBadRequest, err.Error())
 					return
+				}
+				if agentUID := lookupUserIDByWallet(r.Context(), req.AgentWalletID); agentUID != "" {
+					topupSvc.CreateNotification(
+						r.Context(),
+						agentUID,
+						"Float de Agente carregado",
+						fmt.Sprintf("A tua carteira de agente recebeu %.2f MT de float.", float64(req.AmountCents)/100),
+						"CREDIT",
+					)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]interface{}{

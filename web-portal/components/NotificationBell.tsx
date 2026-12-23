@@ -5,6 +5,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import { useAuth } from './AuthContext';
 import { API_BASE_URL } from '../lib/api';
 import {
@@ -17,6 +18,7 @@ import {
   CreditCard,
   Sparkles,
   RefreshCw,
+  FileText,
 } from 'lucide-react';
 
 export interface NotificationItem {
@@ -47,6 +49,34 @@ function getRelativeTime(dateStr: string): string {
 
 function getCategoryStyle(category?: string) {
   const cat = (category || 'INFO').toUpperCase();
+  if (cat === 'CARD_APPROVAL') {
+    return {
+      bg: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
+      icon: CreditCard,
+      label: 'Pagamento a Cartão',
+    };
+  }
+  if (cat.includes('CARD')) {
+    return {
+      bg: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
+      icon: CreditCard,
+      label: 'Cartão Virtual',
+    };
+  }
+  if (cat.includes('PROXIMITY') || cat.includes('NFC')) {
+    return {
+      bg: 'bg-teal-50 text-teal-700 border-teal-200/80',
+      icon: Sparkles,
+      label: 'NFC / Aproximação',
+    };
+  }
+  if (cat.includes('HANDSHAKE')) {
+    return {
+      bg: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+      icon: ArrowDownLeft,
+      label: 'Transferência',
+    };
+  }
   if (cat.includes('CREDIT') || cat.includes('IN') || cat.includes('DEPOSIT') || cat.includes('RECEIVE')) {
     return {
       bg: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
@@ -61,18 +91,18 @@ function getCategoryStyle(category?: string) {
       label: 'Saída',
     };
   }
+  if (cat.includes('TRANSACTION')) {
+    return {
+      bg: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+      icon: FileText,
+      label: 'Transação',
+    };
+  }
   if (cat.includes('SEC') || cat.includes('AUTH') || cat.includes('VERIFY') || cat.includes('KYC')) {
     return {
       bg: 'bg-sky-50 text-sky-700 border-sky-200/80',
       icon: ShieldCheck,
       label: 'Segurança',
-    };
-  }
-  if (cat.includes('CARD')) {
-    return {
-      bg: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
-      icon: CreditCard,
-      label: 'Cartão',
     };
   }
   if (cat.includes('UPGRADE') || cat.includes('PRO') || cat.includes('PROMO')) {
@@ -82,14 +112,22 @@ function getCategoryStyle(category?: string) {
       label: 'Conta',
     };
   }
+  if (cat.includes('ERROR') || cat.includes('FAIL')) {
+    return {
+      bg: 'bg-rose-50 text-rose-700 border-rose-200/80',
+      icon: Info,
+      label: 'Alerta',
+    };
+  }
   return {
     bg: 'bg-slate-100 text-slate-600 border-slate-200',
     icon: Info,
-    label: category || 'Sistema',
+    label: 'Sistema',
   };
 }
 
 export const NotificationBell: React.FC = () => {
+  const router = useRouter();
   const { token } = useAuth();
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<NotificationItem[]>([]);
@@ -97,6 +135,7 @@ export const NotificationBell: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [markingAll, setMarkingAll] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const lastTopNotifIdRef = useRef<string | null>(null);
 
   const normalizeRead = (n: NotificationItem) => Boolean(n.is_read ?? n.read);
 
@@ -122,6 +161,16 @@ export const NotificationBell: React.FC = () => {
         setUnreadCount(
           typeof data?.unread_count === 'number' ? data.unread_count : computedUnread
         );
+
+        // Quando chega uma nova notificação (ex.: Handshake/Crédito recebido), atualiza o saldo imediatamente no recetor
+        if (list.length > 0) {
+          const newest = list[0];
+          const prevId = lastTopNotifIdRef.current;
+          if (prevId !== null && newest.id !== prevId && !normalizeRead(newest)) {
+            window.dispatchEvent(new Event('kesh:balance-sync'));
+          }
+          lastTopNotifIdRef.current = newest.id;
+        }
       } catch {
         // Silencioso em background polling
       } finally {
@@ -131,13 +180,18 @@ export const NotificationBell: React.FC = () => {
     [token]
   );
 
-  // Polling a cada 8s
+  // Polling a cada 8s + atualização imediata após transações
   useEffect(() => {
     fetchNotifications(false);
+    const onRefresh = () => fetchNotifications(false);
+    window.addEventListener('kesh:refresh-notifications', onRefresh);
     const timer = setInterval(() => {
       fetchNotifications(false);
     }, 8000);
-    return () => clearInterval(timer);
+    return () => {
+      window.removeEventListener('kesh:refresh-notifications', onRefresh);
+      clearInterval(timer);
+    };
   }, [fetchNotifications]);
 
   // Fechar ao clicar fora ou pressionar Escape
@@ -159,6 +213,68 @@ export const NotificationBell: React.FC = () => {
       document.removeEventListener('keydown', handleKey);
     };
   }, [open]);
+
+  const handleSelectNotification = async (item: NotificationItem) => {
+    setOpen(false);
+    void handleMarkRead(item);
+
+    let targetId = `notif-${item.id}`;
+    let payload: Record<string, any> = {
+      id: targetId,
+      amount_cents: 0,
+      created_at: item.created_at,
+      notification_title: item.title,
+      notification_message: item.message,
+      notification_category: item.category,
+    };
+
+    if (token) {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/v1/wallet/transactions/detailed?limit=15`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const txList: any[] = Array.isArray(data)
+            ? data
+            : Array.isArray(data?.transactions)
+            ? data.transactions
+            : [];
+          if (txList.length > 0) {
+            const notifTs = new Date(item.created_at).getTime();
+            let closest: any = null;
+            let minDiff = 120000;
+            for (const tx of txList) {
+              const txTs = new Date(tx.created_at).getTime();
+              const diff = Math.abs(txTs - notifTs);
+              if (!Number.isNaN(diff) && diff < minDiff) {
+                minDiff = diff;
+                closest = tx;
+              }
+            }
+            if (closest) {
+              targetId = closest.id;
+              payload = {
+                ...closest,
+                notification_title: item.title,
+                notification_message: item.message,
+                notification_category: item.category,
+              };
+            }
+          }
+        }
+      } catch {
+        // Fallback para vista de notificação
+      }
+    }
+
+    try {
+      sessionStorage.setItem(`kesh_tx_view_${targetId}`, JSON.stringify(payload));
+    } catch {
+      // ignore storage quota
+    }
+    router.push(`/transactions/${encodeURIComponent(targetId)}`);
+  };
 
   const handleMarkRead = async (item: NotificationItem) => {
     if (!token || normalizeRead(item)) return;
@@ -277,7 +393,7 @@ export const NotificationBell: React.FC = () => {
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => handleMarkRead(item)}
+                    onClick={() => void handleSelectNotification(item)}
                     className={`w-full text-left px-4 py-3.5 transition flex items-start gap-3 ${
                       isRead
                         ? 'bg-white hover:bg-slate-50/80'
@@ -309,7 +425,7 @@ export const NotificationBell: React.FC = () => {
                         <span
                           className={`text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ${style.bg}`}
                         >
-                          {item.category || style.label}
+                          {style.label}
                         </span>
                         <span className="text-[10px] text-slate-400 font-medium">
                           {getRelativeTime(item.created_at)}

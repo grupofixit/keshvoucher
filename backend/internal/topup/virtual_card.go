@@ -78,6 +78,82 @@ func generateCardNumberLuhn() string {
 	return b.String()
 }
 
+// GetUserVirtualCard devolve o cartão virtual do utilizador sem criar automaticamente.
+func (s *TopupService) GetUserVirtualCard(ctx context.Context, userID string) (*VirtualCard, error) {
+	var c VirtualCard
+	err := s.pool.QueryRow(ctx, `
+		SELECT id, user_id, wallet_id, card_number, barcode_value, cardholder_name, nfc_tag, status, created_at
+		FROM virtual_cards
+		WHERE user_id = $1
+		ORDER BY created_at DESC
+		LIMIT 1
+	`, userID).Scan(&c.ID, &c.UserID, &c.WalletID, &c.CardNumber, &c.BarcodeValue, &c.CardholderName, &c.NFCTag, &c.Status, &c.CreatedAt)
+	if err != nil {
+		return nil, nil
+	}
+	c.FormattedNum = formatCardNumber(c.CardNumber)
+	return &c, nil
+}
+
+// CheckCardKYCEligibility verifica se o utilizador completou o KYC obrigatório para pedir um cartão virtual.
+func (s *TopupService) CheckCardKYCEligibility(ctx context.Context, userID string) (bool, []string, error) {
+	var fullName, biNumber, birthDate, role, badge string
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(full_name, ''), COALESCE(bi_number, ''), COALESCE(birth_date, ''),
+		       COALESCE(role, 'CONSUMER'), COALESCE(verification_badge, 'NONE')
+		FROM users
+		WHERE id = $1
+	`, userID).Scan(&fullName, &biNumber, &birthDate, &role, &badge)
+	if err != nil {
+		return false, nil, errors.New("utilizador não encontrado")
+	}
+
+	if role == "SUPER_ADMIN" || (badge != "" && badge != "NONE") {
+		return true, []string{}, nil
+	}
+
+	var missing []string
+	if strings.TrimSpace(fullName) == "" {
+		missing = append(missing, "Nome Completo")
+	}
+	if strings.TrimSpace(biNumber) == "" {
+		missing = append(missing, "BI / Documento de Identificação")
+	}
+	if strings.TrimSpace(birthDate) == "" {
+		missing = append(missing, "Data de Nascimento")
+	}
+	return len(missing) == 0, missing, nil
+}
+
+// RequestVirtualCard emite um cartão virtual apenas após validação do KYC completo.
+func (s *TopupService) RequestVirtualCard(ctx context.Context, userID, walletID, fullName string) (*VirtualCard, error) {
+	existing, _ := s.GetUserVirtualCard(ctx, userID)
+	if existing != nil {
+		return existing, nil
+	}
+
+	ok, missing, err := s.CheckCardKYCEligibility(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("KYC incompleto: preencha %s no seu Perfil antes de pedir um cartão virtual", strings.Join(missing, ", "))
+	}
+
+	card, err := s.GetOrCreateVirtualCard(ctx, userID, walletID, fullName)
+	if err != nil {
+		return nil, err
+	}
+	s.CreateNotification(
+		ctx,
+		userID,
+		"Cartão Virtual emitido",
+		fmt.Sprintf("O teu Cartão Virtual Kesh (%s) foi ativado com sucesso.", card.BarcodeValue),
+		"CARD",
+	)
+	return card, nil
+}
+
 // GetOrCreateVirtualCard devolve o cartão virtual exclusivo do utilizador, criando-o se ainda não existir.
 func (s *TopupService) GetOrCreateVirtualCard(ctx context.Context, userID, walletID, fullName string) (*VirtualCard, error) {
 	var c VirtualCard

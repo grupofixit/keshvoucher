@@ -169,6 +169,7 @@ func (s *TopupService) ExecuteHandshakeTransfer(ctx context.Context, payerUserID
 		return nil, errors.New(reason)
 	}
 
+	cleanIdent = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cleanIdent), "@"))
 	variations := normalizeIdentifierVariations(cleanIdent)
 	var keshIDCandidates []string
 	keshIDDigits := strings.ReplaceAll(strings.ReplaceAll(cleanIdent, " ", ""), "-", "")

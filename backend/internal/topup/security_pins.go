@@ -311,7 +311,19 @@ func (s *TopupService) ListNearbyNFCCards(ctx context.Context, excludeWalletID s
 		); err != nil {
 			return nil, err
 		}
-		c.MaskedName = MaskFullName(fullName)
+		// Estabelecimentos, comerciantes, agentes e contas empresariais mostram o nome completo sem máscara
+		isEstablishment := c.Role == "MERCHANT_ADMIN" ||
+			c.Role == "AGENT_POS" ||
+			c.Role == "SUPER_ADMIN" ||
+			c.AccountType == "BUSINESS" ||
+			c.AccountType == "VERIFIED_BUSINESS" ||
+			c.AccountType == "AGENT" ||
+			c.AccountType == "ENTERPRISE"
+		if isEstablishment {
+			c.MaskedName = strings.TrimSpace(fullName)
+		} else {
+			c.MaskedName = MaskFullName(fullName)
+		}
 		cards = append(cards, c)
 	}
 	return cards, rows.Err()

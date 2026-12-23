@@ -11,6 +11,7 @@ import { DashboardSidebar } from './DashboardSidebar';
 import { DashboardHeader } from './DashboardHeader';
 import { MobileBottomNav } from './MobileBottomNav';
 import { CommandPalette } from './CommandPalette';
+import { GlobalCardApprovalModal } from '../GlobalCardApprovalModal';
 
 export interface DashboardLayoutProps {
   children: React.ReactNode;
@@ -122,6 +123,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         userRole={user?.role || 'CONSUMER'}
         onSelectTab={setActiveTab}
       />
+
+      {/* Global Virtual Card Payment Approval Popup (with 4-digit PIN) */}
+      <GlobalCardApprovalModal />
     </div>
   );
 };

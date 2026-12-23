@@ -57,6 +57,7 @@ type UserProfile struct {
 
 type ExtendedUserProfile struct {
 	UserProfile
+	UsernameCustomized  bool       `json:"username_customized"`
 	BINumber            string     `json:"bi_number"`
 	BirthDate           string     `json:"birth_date"`
 	HasUSSDPin          bool       `json:"has_ussd_pin"`
@@ -760,6 +761,7 @@ func (s *AuthService) GetFullProfile(ctx context.Context, userID string) (*Exten
 	query := `
 		SELECT u.id, COALESCE(u.username, ''), COALESCE(u.kesh_id, ''), u.full_name,
 		       COALESCE(u.email, ''), u.phone_number, u.role, u.status, u.mfa_enabled,
+		       COALESCE(u.username_customized, FALSE),
 		       COALESCE(u.bi_number, ''), COALESCE(u.birth_date, ''),
 		       (u.ussd_pin_hash IS NOT NULL AND u.ussd_pin_hash != '') AS has_ussd_pin,
 		       COALESCE(w.id, '00000000-0000-0000-0000-000000000000') AS wallet_id,
@@ -776,6 +778,7 @@ func (s *AuthService) GetFullProfile(ctx context.Context, userID string) (*Exten
 	err := s.pool.QueryRow(ctx, query, userID).Scan(
 		&p.ID, &p.Username, &p.KeshID, &p.FullName,
 		&p.Email, &p.PhoneNumber, &p.Role, &p.Status, &p.MFAEnabled,
+		&p.UsernameCustomized,
 		&p.BINumber, &p.BirthDate, &p.HasUSSDPin,
 		&p.WalletID, &p.WalletBalanceCents, &p.WalletOwnerType,
 		&p.FailedLoginAttempts, &p.LockedUntil, &p.LastLoginAt,
@@ -797,6 +800,13 @@ func (s *AuthService) UpdateProfile(ctx context.Context, userID, requestingRole,
 
 	if phone == "" {
 		return errors.New("o número de telefone é obrigatório")
+	}
+	// Normalização automática para Moçambique (+258)
+	cleanDigits := strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(phone, " ", ""), "-", ""), "+", "")
+	if len(cleanDigits) == 9 && strings.HasPrefix(cleanDigits, "8") {
+		phone = "+258" + cleanDigits
+	} else if len(cleanDigits) == 12 && strings.HasPrefix(cleanDigits, "258") {
+		phone = "+" + cleanDigits
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -839,6 +849,53 @@ func (s *AuthService) UpdateProfile(ctx context.Context, userID, requestingRole,
 		"role": requestingRole,
 	})
 	return nil
+}
+
+// SetCustomUsername permite ao utilizador escolher um @username personalizado uma única vez.
+func (s *AuthService) SetCustomUsername(ctx context.Context, userID, rawUsername string) (string, error) {
+	clean := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawUsername), "@")))
+	if len(clean) < 3 || len(clean) > 24 {
+		return "", errors.New("o @username deve ter entre 3 e 24 caracteres")
+	}
+	allDigits := true
+	for _, r := range clean {
+		isLower := r >= 'a' && r <= 'z'
+		isDigit := r >= '0' && r <= '9'
+		if !isLower && !isDigit && r != '_' {
+			return "", errors.New("use apenas letras minúsculas, números e underscore (_)")
+		}
+		if !isDigit {
+			allDigits = false
+		}
+	}
+	if allDigits {
+		return "", errors.New("o @username personalizado deve conter pelo menos uma letra (números puros são reservados para ID Mãe e telefone)")
+	}
+
+	var alreadyCustomized bool
+	err := s.pool.QueryRow(ctx, "SELECT COALESCE(username_customized, FALSE) FROM users WHERE id = $1", userID).Scan(&alreadyCustomized)
+	if err != nil {
+		return "", errors.New("utilizador não encontrado")
+	}
+	if alreadyCustomized {
+		return "", errors.New("o @username personalizado só pode ser escolhido uma única vez")
+	}
+
+	var exists bool
+	_ = s.pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM users WHERE LOWER(username) = $1 AND id <> $2)", clean, userID).Scan(&exists)
+	if exists {
+		return "", errors.New("este @username já está em uso; escolha outro")
+	}
+
+	_, err = s.pool.Exec(ctx, `
+		UPDATE users
+		SET username = $1, username_customized = TRUE, updated_at = NOW()
+		WHERE id = $2
+	`, clean, userID)
+	if err != nil {
+		return "", fmt.Errorf("falha ao definir @username: %w", err)
+	}
+	return clean, nil
 }
 
 // ChangePassword altera a senha do portal após validação da senha atual

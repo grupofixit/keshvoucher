@@ -52,7 +52,18 @@ interface WalletTx {
 
 export const WalletCashInSection: React.FC = () => {
   const { token, balanceCents, refreshProfile } = useAuth();
-  const [mode, setMode] = useState<'provider' | 'voucher' | 'merge'>('provider');
+  const [mode, setMode] = useState<'provider' | 'voucher' | 'merge' | 'convert'>('provider');
+
+  // Form convert wallet balance -> KeshPin
+  const [convertAmountMT, setConvertAmountMT] = useState('100');
+  const [convertRecipientPhone, setConvertRecipientPhone] = useState('');
+  const [convertedPin, setConvertedPin] = useState<{
+    pin: string;
+    serial_number: string;
+    amount_cents: number;
+    expires_at?: string;
+  } | null>(null);
+  const [copiedConvertedPin, setCopiedConvertedPin] = useState(false);
 
   // Form provider cash-in
   const [provider, setProvider] = useState<'MPESA' | 'EMOLA' | 'MKESH' | 'SIMOREDE'>('MPESA');
@@ -321,6 +332,59 @@ export const WalletCashInSection: React.FC = () => {
     }
   };
 
+  const handleConvertToPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFeedback(null);
+    setConvertedPin(null);
+    const amountNum = Number(convertAmountMT);
+    if (!amountNum || amountNum <= 0) {
+      setFeedback({ type: 'error', text: 'Introduza um valor válido em MT.' });
+      return;
+    }
+    const amountCents = Math.round(amountNum * 100);
+    if (amountCents > balanceCents) {
+      setFeedback({ type: 'error', text: 'Saldo insuficiente na carteira.' });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/wallet/convert-to-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('convert_pin'),
+        },
+        body: JSON.stringify({
+          amount_cents: amountCents,
+          recipient_phone: convertRecipientPhone.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Falha ao converter saldo em KeshPin.');
+
+      setConvertedPin({
+        pin: data.pin,
+        serial_number: data.serial_number,
+        amount_cents: data.amount_cents || amountCents,
+        expires_at: data.expires_at,
+      });
+      setFeedback({
+        type: 'success',
+        text: `KeshPin de ${formatMT(data.amount_cents || amountCents)} MT gerado com sucesso!`,
+      });
+      await Promise.all([refreshProfile(), loadHistory()]);
+    } catch (err: unknown) {
+      setFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao converter saldo em KeshPin.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const getStatusBadge = (status: string) => {
     switch (status) {
       case 'CONFIRMED':
@@ -358,21 +422,21 @@ export const WalletCashInSection: React.FC = () => {
 
       {/* Deposit Forms */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-        <div className="flex border-b border-slate-100 bg-slate-50/70">
+        <div className="flex flex-wrap border-b border-slate-100 bg-slate-50/70">
           <button
             type="button"
             onClick={() => {
               setMode('provider');
               setFeedback(null);
             }}
-            className={`flex-1 flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
+            className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
               mode === 'provider'
                 ? 'bg-white text-purple-700 border-b-2 border-purple-600'
                 : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             <Smartphone className="w-4 h-4" />
-            <span>M-Pesa / e-Mola / mKesh / SIMOrede</span>
+            <span>M-Pesa / e-Mola</span>
           </button>
           <button
             type="button"
@@ -380,14 +444,29 @@ export const WalletCashInSection: React.FC = () => {
               setMode('voucher');
               setFeedback(null);
             }}
-            className={`flex-1 flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
+            className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
               mode === 'voucher'
                 ? 'bg-white text-emerald-700 border-b-2 border-emerald-600'
                 : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             <Ticket className="w-4 h-4" />
-            <span>Depositar com KeshPin (16 dígitos)</span>
+            <span>Depositar KeshPin</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('convert');
+              setFeedback(null);
+            }}
+            className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
+              mode === 'convert'
+                ? 'bg-white text-amber-700 border-b-2 border-amber-500'
+                : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <ArrowUpRight className="w-4 h-4" />
+            <span>Gerar KeshPin</span>
           </button>
           <button
             type="button"
@@ -396,7 +475,7 @@ export const WalletCashInSection: React.FC = () => {
               setFeedback(null);
               setMergeResult(null);
             }}
-            className={`flex-1 flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
+            className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
               mode === 'merge'
                 ? 'bg-white text-indigo-700 border-b-2 border-indigo-600'
                 : 'text-slate-500 hover:text-slate-800'
@@ -618,8 +697,106 @@ export const WalletCashInSection: React.FC = () => {
                   {submitting
                     ? 'A combinar...'
                     : mergeTarget === 'WALLET'
-                    ? 'Combinar e Creditar (MT)'
-                    : 'Combinar num Novo KeshPin'}
+                    ? 'Combinar'
+                    : 'Gerar PIN'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {mode === 'convert' && (
+            <form onSubmit={handleConvertToPin} className="space-y-4">
+              <div className="space-y-2">
+                <label className="text-xs font-bold text-slate-600 block">
+                  Montante a converter em KeshPin (MT)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {[50, 100, 250, 500, 1000].map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setConvertAmountMT(String(val))}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                        convertAmountMT === String(val)
+                          ? 'bg-amber-500 text-slate-950 border-amber-500'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {val} MT
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    value={convertAmountMT}
+                    onChange={(e) => setConvertAmountMT(e.target.value)}
+                    placeholder="Outro valor em MT"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold text-slate-900 focus:outline-none focus:border-amber-500"
+                    required
+                  />
+                  <input
+                    type="text"
+                    value={convertRecipientPhone}
+                    onChange={(e) => setConvertRecipientPhone(e.target.value)}
+                    placeholder="Telemóvel destinatário (opcional, 9 dígitos)"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+
+              {convertedPin && (
+                <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-300 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-extrabold uppercase text-emerald-800">
+                      KeshPin Gerado ({formatMT(convertedPin.amount_cents)} MT)
+                    </span>
+                    <span className="text-[11px] font-mono text-emerald-700">
+                      {convertedPin.serial_number}
+                    </span>
+                  </div>
+                  <p className="text-xl sm:text-2xl font-mono font-black text-slate-950 tracking-widest">
+                    {convertedPin.pin}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(convertedPin.pin);
+                        setCopiedConvertedPin(true);
+                        setTimeout(() => setCopiedConvertedPin(false), 1800);
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                    >
+                      {copiedConvertedPin ? 'Copiado ✓' : 'Copiar PIN'}
+                    </button>
+                    <a
+                      href={`https://wa.me/?text=${encodeURIComponent(
+                        `KeshPin (${formatMT(convertedPin.amount_cents)} MT): ${convertedPin.pin} | Série: ${convertedPin.serial_number}`
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition"
+                    >
+                      WhatsApp
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between pt-2">
+                <span className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                  Debita da carteira e emite KeshPin de 16 dígitos (Luhn).
+                </span>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs sm:text-sm font-black shadow-md transition"
+                >
+                  {submitting ? 'A gerar...' : 'Gerar KeshPin'}
                 </button>
               </div>
             </form>

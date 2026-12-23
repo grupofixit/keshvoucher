@@ -246,6 +246,53 @@ func (s *TopupService) AdminApproveVerification(ctx context.Context, targetUserI
 	return &st, nil
 }
 
+// VerifyUserProfileKYC valida e conclui a verificação KYC do perfil do utilizador (BI + Data de Nascimento).
+func (s *TopupService) VerifyUserProfileKYC(ctx context.Context, userID, biNumber, birthDate string) (*AccountVerificationStatus, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, errors.New("user_id obrigatório")
+	}
+	bi := strings.TrimSpace(biNumber)
+	bd := strings.TrimSpace(birthDate)
+	if len(bi) < 6 {
+		return nil, errors.New("informe um número de BI / documento válido (mínimo 6 caracteres)")
+	}
+	if bd == "" {
+		return nil, errors.New("informe a sua data de nascimento (ex: DD/MM/AAAA)")
+	}
+
+	var st AccountVerificationStatus
+	err := s.pool.QueryRow(ctx, `
+		UPDATE users
+		SET bi_number = $2,
+		    birth_date = $3,
+		    verification_badge = CASE
+		        WHEN role IN ('SUPER_ADMIN', 'MERCHANT_ADMIN') THEN 'BUSINESS_VERIFIED'
+		        WHEN role = 'AGENT_POS' THEN 'PRO_VERIFIED'
+		        ELSE 'IDENTITY_VERIFIED'
+		    END,
+		    verified_at = COALESCE(verified_at, NOW()),
+		    status = 'ACTIVE',
+		    updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, COALESCE(account_type, 'PERSONAL'), COALESCE(verification_badge, 'IDENTITY_VERIFIED'),
+		          COALESCE(bi_number, ''), COALESCE(role, 'CONSUMER'), verified_at
+	`, userID, bi, bd).Scan(
+		&st.UserID, &st.AccountType, &st.VerificationBadge, &st.BINumber, &st.Role, &st.VerifiedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao verificar KYC do perfil: %w", err)
+	}
+
+	s.CreateNotification(
+		ctx,
+		userID,
+		"Perfil KYC Verificado",
+		"A sua identidade foi verificada com sucesso. Já pode requisitar o seu Cartão Virtual Kesh.",
+		"KYC",
+	)
+	return &st, nil
+}
+
 func computeTxFingerprint(id, txType string, amountCents int64, createdAt time.Time) string {
 	payload := fmt.Sprintf("%s|%s|%d|%s", id, txType, amountCents, createdAt.UTC().Format(time.RFC3339Nano))
 	sum := sha256.Sum256([]byte(payload))

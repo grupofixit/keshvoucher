@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
@@ -45,6 +46,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 -- Garantir colunas adicionais para bases de dados já existentes
 ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(60) UNIQUE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS username_customized BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS kesh_id VARCHAR(30) UNIQUE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS bi_number VARCHAR(30);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_date VARCHAR(20);
@@ -599,7 +601,88 @@ func RunMigrationsWithEnv(ctx context.Context, pool *pgxpool.Pool, voucherSecret
 		log.Println("[MIGRATION] Ambiente de produção: seeds de demonstração desativados por segurança.")
 	}
 
+	// Garantir que TODOS os utilizadores possuem ID Mãe (kesh_id de 6 dígitos)
+	if err := backfillMissingKeshIDs(ctx, pool); err != nil {
+		log.Printf("[MIGRATION] Aviso ao preencher kesh_id em falta: %v", err)
+	}
+
+	// Verificar automaticamente todos os perfis que já possuem dados KYC completos (ou contas administrativas/parceiras)
+	_, _ = pool.Exec(ctx, `
+		UPDATE users
+		SET verification_badge = CASE
+		        WHEN role IN ('SUPER_ADMIN', 'MERCHANT_ADMIN') THEN 'BUSINESS_VERIFIED'
+		        WHEN role = 'AGENT_POS' THEN 'PRO_VERIFIED'
+		        ELSE 'IDENTITY_VERIFIED'
+		    END,
+		    verified_at = COALESCE(verified_at, NOW()),
+		    updated_at = NOW()
+		WHERE COALESCE(verification_badge, 'NONE') = 'NONE'
+		  AND (
+		      (TRIM(COALESCE(bi_number, '')) <> '' AND TRIM(COALESCE(birth_date, '')) <> '')
+		      OR role IN ('SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS')
+		  )
+	`)
+
 	log.Println("[MIGRATION] Base de dados configurada e com dados iniciais!")
+	return nil
+}
+
+// backfillMissingKeshIDs garante que nenhum utilizador existente fique sem ID Mãe (6 dígitos).
+func backfillMissingKeshIDs(ctx context.Context, pool *pgxpool.Pool) error {
+	// IDs fixos conhecidos para contas demo sem kesh_id
+	_, _ = pool.Exec(ctx, `
+		UPDATE users SET kesh_id = 'KSH-MERCH-700001'
+		WHERE email = 'dev@elephantbet.co.mz' AND (kesh_id IS NULL OR TRIM(kesh_id) = '')
+	`)
+	_, _ = pool.Exec(ctx, `
+		UPDATE users SET kesh_id = 'KSH-AGENT-600001'
+		WHERE email = 'agente.maxixe@keshvoucher.co.mz' AND (kesh_id IS NULL OR TRIM(kesh_id) = '')
+	`)
+
+	rows, err := pool.Query(ctx, `
+		SELECT id::text, role FROM users
+		WHERE kesh_id IS NULL OR TRIM(kesh_id) = ''
+	`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	type missingUser struct {
+		ID   string
+		Role string
+	}
+	var list []missingUser
+	for rows.Next() {
+		var u missingUser
+		if err := rows.Scan(&u.ID, &u.Role); err == nil {
+			list = append(list, u)
+		}
+	}
+
+	for i, u := range list {
+		prefix := "KSH-CUST-"
+		switch u.Role {
+		case "MERCHANT_ADMIN":
+			prefix = "KSH-MERCH-"
+		case "AGENT_POS":
+			prefix = "KSH-AGENT-"
+		case "SUPER_ADMIN":
+			prefix = "KSH-ADM-"
+		}
+		// Gera 6 dígitos determinísticos/únicos com fallback
+		for attempt := 0; attempt < 20; attempt++ {
+			num := 100000 + ((int(time.Now().UnixNano()/1000) + i*97 + attempt*7919) % 899999)
+			candidate := fmt.Sprintf("%s%06d", prefix, num)
+			tag, execErr := pool.Exec(ctx, `
+				UPDATE users SET kesh_id = $1
+				WHERE id = $2 AND (kesh_id IS NULL OR TRIM(kesh_id) = '')
+			`, candidate, u.ID)
+			if execErr == nil && tag.RowsAffected() > 0 {
+				break
+			}
+		}
+	}
 	return nil
 }
 

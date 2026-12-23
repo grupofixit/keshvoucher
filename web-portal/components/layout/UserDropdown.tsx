@@ -6,6 +6,7 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { UserProfile } from '../AuthContext';
+import { formatMozPhoneLocal, formatUserHandle } from '../../lib/api';
 import { TabType } from '../Header';
 import {
   User,
@@ -78,8 +79,8 @@ export const UserDropdown: React.FC<UserDropdownProps> = ({
           <p className="text-xs font-bold text-slate-900 leading-tight">
             {user.full_name || user.username}
           </p>
-          <p className="text-[10px] text-slate-500 font-medium">
-            {user.kesh_id || user.phone_number}
+          <p className="text-[10px] text-slate-500 font-medium font-mono">
+            {formatUserHandle(user.username, user.kesh_id, user.phone_number)}
           </p>
         </div>
         <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block" />
@@ -101,7 +102,7 @@ export const UserDropdown: React.FC<UserDropdownProps> = ({
               {user.full_name || user.username}
             </h4>
             <p className="text-[11px] text-slate-500 truncate mb-1">
-              {user.email || user.phone_number}
+              {user.email || formatMozPhoneLocal(user.phone_number)}
             </p>
             <span
               className={`inline-block text-[9px] font-extrabold px-2 py-0.5 rounded-full border ${getRoleBadgeColor(
