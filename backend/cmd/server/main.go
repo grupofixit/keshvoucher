@@ -80,6 +80,29 @@ func main() {
 	feeSvc := fees.NewFeeService(db.Pool)
 	topupSvc := topup.NewTopupService(db.Pool, db.Redis, feeSvc)
 
+	lookupUserIDByWallet := func(c context.Context, walletID string) string {
+		if walletID == "" {
+			return ""
+		}
+		var uid string
+		_ = db.Pool.QueryRow(c, "SELECT COALESCE(user_id::text, '') FROM wallets WHERE id = $1", walletID).Scan(&uid)
+		return uid
+	}
+	lookupUserIDByPhoneOrIdent := func(c context.Context, ident string) string {
+		if ident == "" {
+			return ""
+		}
+		var uid string
+		_ = db.Pool.QueryRow(c, `
+			SELECT COALESCE(u.id::text, '')
+			FROM wallets w
+			LEFT JOIN users u ON u.id = w.user_id
+			WHERE (w.phone_number = $1 OR u.phone_number = $1 OR u.kesh_id = $1 OR u.username = $1 OR w.id::text = $1)
+			LIMIT 1
+		`, ident).Scan(&uid)
+		return uid
+	}
+
 	// Worker de expiração periódica (vouchers, deposit_codes, topup_orders)
 	go func() {
 		ticker := time.NewTicker(5 * time.Minute)
@@ -640,6 +663,13 @@ func main() {
 					writeJSONError(w, http.StatusBadRequest, err.Error())
 					return
 				}
+				topupSvc.CreateNotification(
+					r.Context(),
+					claims.UserID,
+					"Saldo creditado (KeshPin)",
+					fmt.Sprintf("Depósito de %.2f MT do voucher %s creditado na tua carteira.", float64(res.AmountCents)/100, res.VoucherSerial),
+					"TRANSACTION",
+				)
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(res)
 			})
@@ -692,6 +722,22 @@ func main() {
 					writeJSONError(w, http.StatusBadRequest, err.Error())
 					return
 				}
+				targetUserID := ""
+				if order.UserID != nil && *order.UserID != "" {
+					targetUserID = *order.UserID
+				} else {
+					targetUserID = lookupUserIDByWallet(r.Context(), order.WalletID)
+				}
+				if targetUserID == "" {
+					targetUserID = claims.UserID
+				}
+				topupSvc.CreateNotification(
+					r.Context(),
+					targetUserID,
+					"Depósito confirmado",
+					fmt.Sprintf("Depósito de %.2f MT via %s confirmado e creditado na tua carteira.", float64(order.NetCreditedCents)/100, order.Provider),
+					"TRANSACTION",
+				)
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]interface{}{
 					"order":             order,
@@ -745,6 +791,22 @@ func main() {
 				_ = json.NewEncoder(w).Encode(list)
 			})
 
+			// Timeline de rastreamento de uma transação específica
+			wal.Get("/transactions/{id}/tracking", func(w http.ResponseWriter, r *http.Request) {
+				txID := chi.URLParam(r, "id")
+				if txID == "" {
+					writeJSONError(w, http.StatusBadRequest, "identificador da transação é obrigatório")
+					return
+				}
+				events, err := topupSvc.GetTransactionTracking(r.Context(), txID)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(events)
+			})
+
 			// Cash-Out (Levantamento da Carteira para Mobile Money B2C com taxa e IVA incluído)
 			wal.Post("/cashout", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
@@ -768,9 +830,23 @@ func main() {
 				}
 				res, err := topupSvc.WalletCashOut(r.Context(), claims.WalletID, req.Provider, req.DestPhone, req.AmountCents, idempKey)
 				if err != nil {
+					topupSvc.CreateNotification(
+						r.Context(),
+						claims.UserID,
+						"Levantamento não efetuado",
+						fmt.Sprintf("O levantamento de %.2f MT via %s falhou: %s", float64(req.AmountCents)/100, req.Provider, err.Error()),
+						"TRANSACTION",
+					)
 					writeJSONError(w, http.StatusBadRequest, err.Error())
 					return
 				}
+				topupSvc.CreateNotification(
+					r.Context(),
+					claims.UserID,
+					"Levantamento concluído",
+					fmt.Sprintf("Levantamento de %.2f MT para %s (%s) efetuado com sucesso. Líquido: %.2f MT.", float64(res.GrossAmountCents)/100, res.DestPhone, res.Provider, float64(res.NetPayoutCents)/100),
+					"TRANSACTION",
+				)
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(res)
 			})
@@ -1034,8 +1110,39 @@ func main() {
 				}
 				res, err := topupSvc.PayBySellerCode(r.Context(), claims.WalletID, req.SellerCode, req.Purpose, req.AmountCents, idempKey)
 				if err != nil {
+					topupSvc.CreateNotification(
+						r.Context(),
+						claims.UserID,
+						"Transação não efetuada",
+						fmt.Sprintf("O pagamento para %s falhou: %s", req.SellerCode, err.Error()),
+						"TRANSACTION",
+					)
 					writeJSONError(w, http.StatusBadRequest, err.Error())
 					return
+				}
+				topupSvc.CreateNotification(
+					r.Context(),
+					claims.UserID,
+					"Pagamento concluído",
+					fmt.Sprintf("Pagaste %.2f MT a %s (%s).", float64(res.AmountCents)/100, res.RecipientName, res.Purpose),
+					"TRANSACTION",
+				)
+				if recipUserID := lookupUserIDByPhoneOrIdent(r.Context(), res.RecipientPhone); recipUserID != "" {
+					topupSvc.CreateNotification(
+						r.Context(),
+						recipUserID,
+						"Recebeste um pagamento",
+						fmt.Sprintf("Recebeste %.2f MT (%s).", float64(res.AmountCents)/100, res.Purpose),
+						"TRANSACTION",
+					)
+				} else if recipUserID := lookupUserIDByPhoneOrIdent(r.Context(), req.SellerCode); recipUserID != "" {
+					topupSvc.CreateNotification(
+						r.Context(),
+						recipUserID,
+						"Recebeste um pagamento",
+						fmt.Sprintf("Recebeste %.2f MT (%s).", float64(res.AmountCents)/100, res.Purpose),
+						"TRANSACTION",
+					)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(res)
@@ -1053,6 +1160,34 @@ func main() {
 				_ = json.NewEncoder(w).Encode(tok)
 			})
 
+			// Cancelar e reembolsar Token/QR de pagamento em loja ainda pendente
+			sp.Post("/{code}/cancel", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				if claims.WalletID == "" {
+					writeJSONError(w, http.StatusBadRequest, "carteira não encontrada para esta conta")
+					return
+				}
+				code := chi.URLParam(r, "code")
+				newBal, err := topupSvc.CancelAndRefundStoreToken(r.Context(), code, claims.WalletID)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				topupSvc.CreateNotification(
+					r.Context(),
+					claims.UserID,
+					"Token cancelado e reembolsado",
+					fmt.Sprintf("O token de pagamento %s foi cancelado e o valor devolvido à tua carteira.", code),
+					"TRANSACTION",
+				)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"status":            "CANCELLED",
+					"code":              code,
+					"new_balance_cents": newBal,
+				})
+			})
+
 			// Comerciante/Loja consome o Token/QR e recebe saldo imediato
 			sp.With(auth.RequireRole("MERCHANT_ADMIN", "AGENT_POS", "SUPER_ADMIN")).Post("/consume", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
@@ -1068,6 +1203,26 @@ func main() {
 				if err != nil {
 					writeJSONError(w, http.StatusBadRequest, err.Error())
 					return
+				}
+				if res.Token != nil {
+					topupSvc.CreateNotification(
+						r.Context(),
+						claims.UserID,
+						"Recebeste valor na loja",
+						fmt.Sprintf("Recebeste %.2f MT pelo token %s (%s).", float64(res.Token.NetCreditedCents)/100, res.Token.FormattedCode, res.Token.Purpose),
+						"TRANSACTION",
+					)
+					if res.Token.PayerWalletID != nil && *res.Token.PayerWalletID != "" {
+						if payerUserID := lookupUserIDByWallet(r.Context(), *res.Token.PayerWalletID); payerUserID != "" {
+							topupSvc.CreateNotification(
+								r.Context(),
+								payerUserID,
+								"Pagamento concluído",
+								fmt.Sprintf("O teu pagamento de %.2f MT em %s foi concluído (Token %s).", float64(res.Token.AmountCents)/100, res.Token.MerchantName, res.Token.FormattedCode),
+								"TRANSACTION",
+							)
+						}
+					}
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(res)
@@ -1102,6 +1257,156 @@ func main() {
 					return
 				}
 				res, err := topupSvc.MerchantDirectTopup(r.Context(), claims.WalletID, req.RecipientIdentifier, req.Purpose, req.AmountCents, idempKey)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				topupSvc.CreateNotification(
+					r.Context(),
+					claims.UserID,
+					"Recarga enviada",
+					fmt.Sprintf("Recarregaste %.2f MT para %s (%s).", float64(res.AmountCents)/100, res.RecipientName, res.Purpose),
+					"TRANSACTION",
+				)
+				if recipUserID := lookupUserIDByPhoneOrIdent(r.Context(), res.RecipientPhone); recipUserID != "" {
+					topupSvc.CreateNotification(
+						r.Context(),
+						recipUserID,
+						"Conta recarregada",
+						fmt.Sprintf("Recebeste uma recarga de %.2f MT (%s).", float64(res.AmountCents)/100, res.Purpose),
+						"TRANSACTION",
+					)
+				} else if recipUserID := lookupUserIDByPhoneOrIdent(r.Context(), req.RecipientIdentifier); recipUserID != "" {
+					topupSvc.CreateNotification(
+						r.Context(),
+						recipUserID,
+						"Conta recarregada",
+						fmt.Sprintf("Recebeste uma recarga de %.2f MT (%s).", float64(res.AmountCents)/100, res.Purpose),
+						"TRANSACTION",
+					)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(res)
+			})
+		})
+
+		// --- HANDSHAKE TRANSFER (TRANSFERÊNCIA ATÓMICA COM RASTREAMENTO) ---
+		v1.Route("/handshake", func(hs chi.Router) {
+			hs.Use(authMid.UserAuthMiddleware)
+
+			hs.Post("/transfer", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				if claims.WalletID == "" {
+					writeJSONError(w, http.StatusBadRequest, "carteira não encontrada para esta conta")
+					return
+				}
+				idempKey := r.Header.Get("X-Idempotency-Key")
+				if idempKey == "" {
+					writeJSONError(w, http.StatusBadRequest, "cabeçalho X-Idempotency-Key é obrigatório")
+					return
+				}
+				var req struct {
+					ReceiverIdentifier string `json:"receiver_identifier"`
+					Purpose            string `json:"purpose"`
+					Channel            string `json:"channel"`
+					AmountCents        int64  `json:"amount_cents"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				res, err := topupSvc.ExecuteHandshakeTransfer(
+					r.Context(),
+					claims.UserID,
+					claims.WalletID,
+					req.ReceiverIdentifier,
+					req.Purpose,
+					req.Channel,
+					idempKey,
+					req.AmountCents,
+				)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(res)
+			})
+		})
+
+		// --- PAGAMENTOS POR PROXIMIDADE (KESH NEARBY / RADAR) ---
+		v1.Route("/proximity", func(px chi.Router) {
+			px.Use(authMid.UserAuthMiddleware)
+
+			px.Post("/receive", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				if claims.WalletID == "" {
+					writeJSONError(w, http.StatusBadRequest, "carteira não encontrada para esta conta")
+					return
+				}
+				var req struct {
+					Purpose     string `json:"purpose"`
+					AmountCents int64  `json:"amount_cents"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				var displayName string
+				_ = db.Pool.QueryRow(r.Context(), "SELECT full_name FROM users WHERE id = $1", claims.UserID).Scan(&displayName)
+				session, err := topupSvc.StartProximityReceive(r.Context(), claims.UserID, claims.WalletID, displayName, claims.Role, req.Purpose, req.AmountCents)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(session)
+			})
+
+			px.Get("/receivers", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				list, err := topupSvc.ListActiveProximityReceivers(r.Context(), claims.WalletID)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(list)
+			})
+
+			px.Get("/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+				sessionID := chi.URLParam(r, "id")
+				session, err := topupSvc.GetProximitySessionStatus(r.Context(), sessionID)
+				if err != nil {
+					writeJSONError(w, http.StatusNotFound, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(session)
+			})
+
+			px.Post("/send", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				if claims.WalletID == "" {
+					writeJSONError(w, http.StatusBadRequest, "carteira não encontrada para esta conta")
+					return
+				}
+				idempKey := r.Header.Get("X-Idempotency-Key")
+				if idempKey == "" {
+					writeJSONError(w, http.StatusBadRequest, "cabeçalho X-Idempotency-Key é obrigatório")
+					return
+				}
+				var req struct {
+					ReceiverSessionID string `json:"receiver_session_id"`
+					Purpose           string `json:"purpose"`
+					AmountCents       int64  `json:"amount_cents"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				res, err := topupSvc.SendProximityPayment(r.Context(), claims.UserID, claims.WalletID, req.ReceiverSessionID, req.Purpose, idempKey, req.AmountCents)
 				if err != nil {
 					writeJSONError(w, http.StatusBadRequest, err.Error())
 					return
@@ -1150,20 +1455,79 @@ func main() {
 				_ = json.NewEncoder(w).Encode(list)
 			})
 
+			vc.Get("/nearby-nfc", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				list, err := topupSvc.ListNearbyNFCCards(r.Context(), claims.WalletID)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(list)
+			})
+
 			vc.Post("/approvals/{id}/decide", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
 				reqID := chi.URLParam(r, "id")
 				var req struct {
 					Decision string `json:"decision"` // APPROVED | DECLINED
+					Pin      string `json:"pin"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
 					return
 				}
+				if req.Decision == "APPROVED" && req.Pin != "" {
+					valid, err := topupSvc.VerifyTxPin(r.Context(), claims.UserID, "CARD", req.Pin)
+					if err != nil {
+						writeJSONError(w, http.StatusBadRequest, err.Error())
+						return
+					}
+					if !valid {
+						writeJSONError(w, http.StatusUnauthorized, "PIN de cartão inválido")
+						return
+					}
+				}
 				updated, newBal, err := topupSvc.DecideCardPaymentRequest(r.Context(), reqID, claims.WalletID, req.Decision)
 				if err != nil {
 					writeJSONError(w, http.StatusBadRequest, err.Error())
 					return
+				}
+				merchantUserID := lookupUserIDByWallet(r.Context(), updated.MerchantWalletID)
+				if updated.Status == "APPROVED" {
+					topupSvc.CreateNotification(
+						r.Context(),
+						claims.UserID,
+						"Pagamento Kesh Card aprovado",
+						fmt.Sprintf("Aprovaste %.2f MT para %s (%s).", float64(updated.AmountCents)/100, updated.MerchantName, updated.Purpose),
+						"CARD_APPROVAL",
+					)
+					if merchantUserID != "" {
+						topupSvc.CreateNotification(
+							r.Context(),
+							merchantUserID,
+							"Pagamento Kesh Card recebido",
+							fmt.Sprintf("O cliente aprovou o pagamento de %.2f MT (%s).", float64(updated.AmountCents)/100, updated.Purpose),
+							"CARD_APPROVAL",
+						)
+					}
+				} else {
+					topupSvc.CreateNotification(
+						r.Context(),
+						claims.UserID,
+						"Pagamento Kesh Card recusado",
+						fmt.Sprintf("Recusaste o pedido de %.2f MT de %s (%s).", float64(updated.AmountCents)/100, updated.MerchantName, updated.Purpose),
+						"CARD_APPROVAL",
+					)
+					if merchantUserID != "" {
+						topupSvc.CreateNotification(
+							r.Context(),
+							merchantUserID,
+							"Pagamento Kesh Card recusado",
+							fmt.Sprintf("O cliente recusou o pedido de %.2f MT (%s).", float64(updated.AmountCents)/100, updated.Purpose),
+							"CARD_APPROVAL",
+						)
+					}
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1209,6 +1573,66 @@ func main() {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(list)
+			})
+		})
+
+		// --- SEGURANÇA: PINs DE TRANSAÇÃO & NFC TAP ---
+		v1.Route("/security/tx-pin", func(tp chi.Router) {
+			tp.Use(authMid.UserAuthMiddleware)
+
+			tp.Get("/", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				settings, err := topupSvc.GetTxPinSettings(r.Context(), claims.UserID)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(settings)
+			})
+
+			tp.Post("/", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					PinType         string `json:"pin_type"`
+					Pin             string `json:"pin"`
+					NFCTapEnabled   *bool  `json:"nfc_tap_enabled"`
+					RequirePinOnTap *bool  `json:"require_pin_on_tap"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				settings, err := topupSvc.SaveTxPinSettings(r.Context(), claims.UserID, req.PinType, req.Pin, req.NFCTapEnabled, req.RequirePinOnTap)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(settings)
+			})
+
+			tp.Post("/verify", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					PinType string `json:"pin_type"`
+					Pin     string `json:"pin"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				valid, err := topupSvc.VerifyTxPin(r.Context(), claims.UserID, req.PinType, req.Pin)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				if !valid {
+					writeJSONError(w, http.StatusUnauthorized, "PIN inválido")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]bool{"valid": true})
 			})
 		})
 
@@ -2206,4 +2630,3 @@ func main() {
 	webhookDisp.Wait()
 	log.Println("[SHUTDOWN] Servidor finalizado com sucesso.")
 }
-

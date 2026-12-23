@@ -7,6 +7,7 @@
 import React, { useState } from 'react';
 import { UserProfile } from '../AuthContext';
 import { TabType } from '../Header';
+import { formatKeshIdDigits, formatMT } from '../../lib/api';
 import {
   Copy,
   Check,
@@ -30,19 +31,17 @@ export const UserCard: React.FC<UserCardProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
 
+  const keshIdDigits = formatKeshIdDigits(user.kesh_id);
+
   const handleCopy = async () => {
-    const textToCopy = user.kesh_id || user.id || '';
-    if (textToCopy) {
-      await navigator.clipboard.writeText(textToCopy);
+    if (keshIdDigits && keshIdDigits !== '—') {
+      await navigator.clipboard.writeText(keshIdDigits);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }
   };
 
-  const balanceMT = (balanceCents / 100).toLocaleString('pt-MZ', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const balanceMT = formatMT(balanceCents);
 
   return (
     <div className="user-card kesh-card-gradient flex flex-col lg:flex-row justify-between items-start lg:items-center rounded-2xl p-6 sm:p-8 gap-6 mb-8 text-white shadow-xl shadow-slate-950/20 ring-1 ring-amber-400/25 relative overflow-hidden">
@@ -82,17 +81,18 @@ export const UserCard: React.FC<UserCardProps> = ({
             </div>
           </div>
 
-          {/* Código Mãe Copy Pill */}
+          {/* Código Mãe Copy Pill (somente dígitos) */}
           <div className="inline-flex items-center gap-2.5 bg-slate-950/30 backdrop-blur-md px-3.5 py-2.5 rounded-xl border border-white/10">
-            <span className="text-[11px] text-emerald-100/70 font-semibold">Código Mãe:</span>
-            <span className="text-xs font-mono font-bold text-white tracking-wider">
-              {user.kesh_id || user.phone_number || 'KSH-CUST-ONLINE'}
+            <span className="text-[11px] text-emerald-100/70 font-semibold">ID Mãe:</span>
+            <span className="text-xs font-mono font-bold text-white tracking-wider tabular-nums">
+              {keshIdDigits}
             </span>
             <button
               onClick={handleCopy}
-              className="p-1.5 rounded-lg hover:bg-white/15 text-emerald-100 hover:text-white transition relative"
-              title="Copiar Código Mãe"
-              aria-label="Copiar Código Mãe"
+              disabled={keshIdDigits === '—'}
+              className="p-1.5 rounded-lg hover:bg-white/15 disabled:opacity-40 text-emerald-100 hover:text-white transition relative"
+              title="Copiar ID Mãe"
+              aria-label="Copiar ID Mãe"
             >
               {copied ? (
                 <Check className="w-3.5 h-3.5 text-amber-300" />

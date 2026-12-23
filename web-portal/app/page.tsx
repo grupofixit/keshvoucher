@@ -25,12 +25,93 @@ import { KeshArcade } from '../components/KeshArcade';
 import { PillarsHubSection } from '../components/PillarsHubSection';
 import { USSDSimulator } from '../components/USSDSimulator';
 import { UserProfileSection } from '../components/UserProfileSection';
+import { DocsSection } from '../components/DocsSection';
+import { InfoTip } from '../components/InfoTip';
 import { RefreshCw } from 'lucide-react';
+
+const TAB_HELP_MAP: Record<Exclude<TabType, 'docs'>, { sectionId: string; title: string; description: string }> = {
+  backoffice: {
+    sectionId: 'agentes',
+    title: 'Backoffice FixIT & Custódia',
+    description: 'Acompanhe o saldo em escrow, taxas e a conciliação contabilística em tempo real (1 Kesh = 1 MT).',
+  },
+  developer: {
+    sectionId: 'agentes',
+    title: 'Portal Developer & API',
+    description: 'Gira chaves de API, webhooks e a integração do SDK oficial KeshVoucher na sua loja ou sistema.',
+  },
+  enterprise: {
+    sectionId: 'agentes',
+    title: 'Operações Pro & Batch',
+    description: 'Emita vouchers em lote, monitorize filas DLQ e controle o Float dos seus sub-agentes.',
+  },
+  agent: {
+    sectionId: 'agentes',
+    title: 'Terminal POS do Agente',
+    description: 'Emita talões com KeshPin de 16 dígitos e faça recargas rápidas usando códigos de 6 dígitos.',
+  },
+  cashin: {
+    sectionId: 'inicio',
+    title: 'Depósito na Carteira (Cash-In)',
+    description: 'Carregue a sua conta em MT via M-Pesa, e-Mola, mKesh, SIMOrede ou resgatando um KeshPin.',
+  },
+  storepay: {
+    sectionId: 'pagar',
+    title: 'Pagar & Receber (KeshPay)',
+    description: 'Use o Cash App Numpad, o Token Loja de 6 dígitos, o seu QR ou a Aproximação (Radar).',
+  },
+  card: {
+    sectionId: 'cartao',
+    title: 'Cartão Virtual Kesh (KVC)',
+    description: 'Mostre o código de barras em modo horizontal, use NFC Tap ou aprove pedidos estilo Capitec.',
+  },
+  history: {
+    sectionId: 'historico',
+    title: 'Histórico & Rastreio SHA-256',
+    description: 'Cada operação inclui impressão digital tx_fingerprint (SHA-256) e handshake em 2 fases.',
+  },
+  split: {
+    sectionId: 'vouchers',
+    title: 'KeshPin, Split & Merge',
+    description: 'Divida vouchers grandes para obter troco imediato ou combine vários num só saldo em MT.',
+  },
+  vas: {
+    sectionId: 'inicio',
+    title: 'Recargas & Serviços (VAS)',
+    description: 'Compre saldo móvel e eletricidade Credelec usando diretamente os seus Kesh (1 Kesh = 1 MT).',
+  },
+  arcade: {
+    sectionId: 'inicio',
+    title: 'Kesh Arcade & Prémios',
+    description: 'Participe na gamificação com saldo Kesh de forma transparente e auditável no extrato.',
+  },
+  pillars: {
+    sectionId: 'vouchers',
+    title: 'Hub 8 Pilares KeshVoucher',
+    description: 'Verifique PINs, envie Gift Vouchers, crie Payment Links e solicite Cash-Out auditável.',
+  },
+  ussd: {
+    sectionId: 'inicio',
+    title: 'Simulador USSD (*777#)',
+    description: 'Teste o fluxo completo de autoatendimento offline para registo KYC, saldo e resgate de PIN.',
+  },
+  profile: {
+    sectionId: 'seguranca',
+    title: 'Perfil, KYC & Segurança',
+    description: 'Proteja a sua conta com PIN transacional e lembre-se: a sessão encerra após 5 min de inatividade.',
+  },
+};
 
 function PortalContent() {
   const { user, balanceCents, loading, logout } = useAuth();
   const [activeTab, setActiveTab] = useState<TabType>('backoffice');
+  const [docsSection, setDocsSection] = useState<string>('inicio');
   const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false);
+
+  const openDocsAt = (sectionId?: string) => {
+    setDocsSection(sectionId || 'inicio');
+    setActiveTab('docs');
+  };
 
   // Garantir que a aba inicial seja compatível com a role do utilizador
   useEffect(() => {
@@ -77,6 +158,20 @@ function PortalContent() {
         onNavigate={(tab) => setActiveTab(tab)}
       />
 
+      {/* Contextual Help InfoTip Bar */}
+      {activeTab !== 'docs' && (
+        <div className="flex items-center justify-end mt-4 mb-2">
+          <InfoTip
+            label="Ajuda desta secção"
+            title={TAB_HELP_MAP[activeTab].title}
+            description={TAB_HELP_MAP[activeTab].description}
+            sectionId={TAB_HELP_MAP[activeTab].sectionId}
+            onOpenDocs={openDocsAt}
+            align="right"
+          />
+        </div>
+      )}
+
       {/* Dynamic Content Views */}
       <div className="space-y-6">
         {activeTab === 'backoffice' && <BackofficeFixIT />}
@@ -93,6 +188,7 @@ function PortalContent() {
         {activeTab === 'pillars' && <PillarsHubSection />}
         {activeTab === 'ussd' && <USSDSimulator />}
         {activeTab === 'profile' && <UserProfileSection />}
+        {activeTab === 'docs' && <DocsSection initialSection={docsSection} />}
       </div>
 
       {/* Security & Audit Modal */}

@@ -23,7 +23,18 @@ import {
   Fingerprint,
   FileText,
   Radio,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react';
+
+interface TrackingStep {
+  step_order: number;
+  title: string;
+  detail: string;
+  status: string;
+  timestamp?: string;
+  created_at?: string;
+}
 
 export interface DetailedTransaction {
   id: string;
@@ -108,6 +119,56 @@ export const DetailedHistorySection: React.FC = () => {
   const [filter, setFilter] = useState<FilterMode>('ALL');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [selectedTx, setSelectedTx] = useState<DetailedTransaction | null>(null);
+  const [trackingSteps, setTrackingSteps] = useState<TrackingStep[]>([]);
+  const [trackingLoading, setTrackingLoading] = useState(false);
+  const [trackingError, setTrackingError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedTx || !token) {
+      setTrackingSteps([]);
+      setTrackingError(null);
+      return;
+    }
+    let cancelled = false;
+    const fetchTracking = async () => {
+      setTrackingLoading(true);
+      setTrackingError(null);
+      setTrackingSteps([]);
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/api/v1/wallet/transactions/${encodeURIComponent(selectedTx.id)}/tracking`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data?.error || 'Linha do tempo não disponível para esta operação.');
+        }
+        const raw: TrackingStep[] = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.steps)
+          ? data.steps
+          : Array.isArray(data?.timeline)
+          ? data.timeline
+          : Array.isArray(data?.tracking)
+          ? data.tracking
+          : [];
+        const sorted = [...raw].sort((a, b) => (a.step_order ?? 0) - (b.step_order ?? 0));
+        if (!cancelled) setTrackingSteps(sorted);
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setTrackingError(err instanceof Error ? err.message : 'Erro ao obter rastreio da transação.');
+        }
+      } finally {
+        if (!cancelled) setTrackingLoading(false);
+      }
+    };
+    fetchTracking();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTx, token]);
 
   const loadHistory = useCallback(async () => {
     if (!token) return;
@@ -439,11 +500,11 @@ export const DetailedHistorySection: React.FC = () => {
           onClick={() => setSelectedTx(null)}
         >
           <div
-            className="bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden"
+            className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Modal Header */}
-            <div className="bg-slate-900 text-white p-6 relative">
+            <div className="bg-slate-900 text-white p-6 relative shrink-0">
               <button
                 type="button"
                 onClick={() => setSelectedTx(null)}
@@ -471,7 +532,7 @@ export const DetailedHistorySection: React.FC = () => {
             </div>
 
             {/* Details */}
-            <div className="p-6 space-y-4">
+            <div className="p-6 space-y-4 overflow-y-auto">
               <div className="grid grid-cols-2 gap-3 text-xs">
                 <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block mb-0.5">
@@ -511,6 +572,88 @@ export const DetailedHistorySection: React.FC = () => {
                     {getTxLocation(selectedTx)}
                   </span>
                 </div>
+              </div>
+
+              {/* Vertical Tracking Timeline / Stepper */}
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                    <Radio className="w-3.5 h-3.5 text-emerald-600" />
+                    Rastreio Ponta a Ponta
+                  </span>
+                  {trackingSteps.length > 0 && (
+                    <span className="text-[10px] font-bold text-slate-400">
+                      {trackingSteps.length} {trackingSteps.length === 1 ? 'etapa' : 'etapas'}
+                    </span>
+                  )}
+                </div>
+
+                {trackingLoading ? (
+                  <div className="py-4 flex items-center justify-center gap-2 text-xs text-slate-500">
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                    <span>A carregar linha do tempo...</span>
+                  </div>
+                ) : trackingError ? (
+                  <p className="text-xs text-slate-500 py-1">{trackingError}</p>
+                ) : trackingSteps.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-1">
+                    Sem etapas detalhadas registadas para este movimento.
+                  </p>
+                ) : (
+                  <ol className="relative space-y-0">
+                    {trackingSteps.map((step, idx) => {
+                      const st = (step.status || '').toUpperCase();
+                      const isDone =
+                        st === 'COMPLETED' || st === 'SUCCESS' || st === 'CONFIRMED' || st === 'DONE' || st === 'OK';
+                      const isFailed =
+                        st === 'FAILED' || st === 'CANCELLED' || st === 'EXPIRED' || st === 'ERROR' || st === 'DECLINED';
+                      const isLast = idx === trackingSteps.length - 1;
+                      const ts = step.timestamp || step.created_at;
+
+                      return (
+                        <li key={`${step.step_order}-${idx}`} className="flex gap-3">
+                          <div className="flex flex-col items-center">
+                            <div
+                              className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 border ${
+                                isDone
+                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-600'
+                                  : isFailed
+                                  ? 'bg-rose-50 border-rose-300 text-rose-600'
+                                  : 'bg-amber-50 border-amber-300 text-amber-600'
+                              }`}
+                            >
+                              {isDone ? (
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              ) : isFailed ? (
+                                <XCircle className="w-3.5 h-3.5" />
+                              ) : (
+                                <Clock className="w-3.5 h-3.5" />
+                              )}
+                            </div>
+                            {!isLast && <div className="w-px flex-1 bg-slate-200 my-1 min-h-[16px]" />}
+                          </div>
+
+                          <div className={`min-w-0 flex-1 ${isLast ? 'pb-0' : 'pb-3.5'}`}>
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="text-xs font-extrabold text-slate-900">
+                                <span className="text-slate-400 font-bold mr-1">{step.step_order}.</span>
+                                {step.title}
+                              </p>
+                              {ts && (
+                                <span className="text-[10px] text-slate-400 shrink-0 tabular-nums">
+                                  {formatDateTime(ts)}
+                                </span>
+                              )}
+                            </div>
+                            {step.detail && (
+                              <p className="text-[11px] text-slate-600 mt-0.5 leading-snug">{step.detail}</p>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ol>
+                )}
               </div>
 
               {/* Full SHA-256 Fingerprint */}

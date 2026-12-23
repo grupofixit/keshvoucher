@@ -22,9 +22,10 @@ import {
   Briefcase,
   Compass,
   History,
+  BookOpen,
 } from 'lucide-react';
 
-export type TabType = 'backoffice' | 'developer' | 'enterprise' | 'agent' | 'cashin' | 'storepay' | 'card' | 'history' | 'split' | 'vas' | 'arcade' | 'pillars' | 'ussd' | 'profile';
+export type TabType = 'backoffice' | 'developer' | 'enterprise' | 'agent' | 'cashin' | 'storepay' | 'card' | 'history' | 'split' | 'vas' | 'arcade' | 'pillars' | 'ussd' | 'profile' | 'docs';
 
 interface HeaderProps {
   activeTab: TabType;
@@ -47,6 +48,7 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, setActiveTab }) => {
     { id: 'pillars', label: 'Hub 8 Pilares', icon: Compass, badge: 'Gift, Links & Cash-Out', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
     { id: 'ussd', label: '7. USSD (*777#)', icon: Smartphone, badge: 'Registo KYC + Login', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
     { id: 'profile', label: '8. Perfil & Carteira', icon: User, badge: 'Conta, KYC & PIN', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'docs', label: 'Como Usar', icon: BookOpen, badge: 'Ajuda', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
   ];
 
   const currentRole = user?.role || 'CONSUMER';

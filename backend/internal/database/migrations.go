@@ -53,6 +53,11 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INT NOT NULL DE
 ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_ip VARCHAR(45);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS tx_pin_hash VARCHAR(255);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_send_hash VARCHAR(255);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_card_hash VARCHAR(255);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS nfc_tap_enabled BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS require_pin_on_tap BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE users ALTER COLUMN email DROP NOT NULL;
 ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
 
@@ -246,8 +251,58 @@ ALTER TABLE ledger_transactions ADD CONSTRAINT ledger_transactions_tx_type_check
     'VOUCHER_MERGE', 'VOUCHER_MERGE_TO_WALLET', 'STORE_PAYMENT_TOKEN', 'MERCHANT_TOPUP_PARTNER',
     'SUBAGENT_FLOAT_TRANSFER', 'BATCH_VOUCHER_ISSUE',
     'BREAKAGE_REVENUE', 'WALLET_CASHOUT', 'SUPPLIER_PAYMENT',
-    'CARD_PAYMENT_APPROVED'
+    'CARD_PAYMENT_APPROVED', 'HANDSHAKE_TRANSFER', 'STORE_TOKEN_REFUND'
 ));
+
+-- 23. Protocolo Handshake de Duas Fases para Transferências e Pagamentos Seguros
+CREATE TABLE IF NOT EXISTS tx_handshakes (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    idempotency_key VARCHAR(100) UNIQUE NOT NULL,
+    payer_wallet_id UUID REFERENCES wallets(id),
+    receiver_wallet_id UUID REFERENCES wallets(id),
+    amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+    purpose TEXT NOT NULL DEFAULT '',
+    channel VARCHAR(20) NOT NULL DEFAULT 'WEB',
+    status VARCHAR(20) NOT NULL CHECK (status IN ('INITIATED','BOTH_VERIFIED','COMMITTED','ABORTED')),
+    failure_reason TEXT DEFAULT '',
+    tx_fingerprint VARCHAR(64) DEFAULT '',
+    ledger_tx_id UUID,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    committed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_tx_handshakes_payer ON tx_handshakes(payer_wallet_id, created_at DESC);
+
+-- 24. Linha do Tempo / Rastreio Auditável de Transações
+CREATE TABLE IF NOT EXISTS tx_tracking_events (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    transaction_id UUID,
+    handshake_id UUID REFERENCES tx_handshakes(id) ON DELETE CASCADE,
+    step_order INT NOT NULL,
+    step_code VARCHAR(40) NOT NULL,
+    title VARCHAR(150) NOT NULL,
+    detail TEXT DEFAULT '',
+    status VARCHAR(20) NOT NULL DEFAULT 'DONE' CHECK (status IN ('DONE','PENDING','FAILED')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_tx_tracking_tx ON tx_tracking_events(transaction_id, step_order);
+
+-- 25. Sessões de Pagamento por Aproximação (Proximity / Tap)
+CREATE TABLE IF NOT EXISTS proximity_sessions (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    session_code VARCHAR(20) UNIQUE NOT NULL,
+    user_id UUID NOT NULL REFERENCES users(id),
+    wallet_id UUID NOT NULL REFERENCES wallets(id),
+    display_name VARCHAR(150) NOT NULL,
+    role VARCHAR(30) NOT NULL DEFAULT 'CONSUMER',
+    mode VARCHAR(10) NOT NULL DEFAULT 'RECEIVE' CHECK (mode IN ('RECEIVE','SEND')),
+    amount_cents BIGINT NOT NULL DEFAULT 0,
+    purpose TEXT DEFAULT '',
+    status VARCHAR(20) NOT NULL DEFAULT 'WAITING' CHECK (status IN ('WAITING','COMPLETED','EXPIRED','CANCELLED')),
+    matched_tx_id UUID,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_proximity_sessions_status_expires ON proximity_sessions(status, expires_at);
 
 -- 20. Cartão Virtual Exclusivo KeshVoucher (Barcode + NFC + Código de Carteira)
 CREATE TABLE IF NOT EXISTS virtual_cards (

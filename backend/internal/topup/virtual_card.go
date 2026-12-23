@@ -156,13 +156,18 @@ func (s *TopupService) CreateCardPaymentRequest(ctx context.Context, merchantWal
 		}
 	}
 
+	barcodeCandidate := strings.ToUpper(clean)
+	if len(cleanNoSpace) == 8 && isAllDigits(cleanNoSpace) {
+		barcodeCandidate = "KVC-" + cleanNoSpace
+	}
+
 	var cardID, payerWalletID, cardStatus string
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, wallet_id, status
 		FROM virtual_cards
 		WHERE card_number = $1 OR UPPER(barcode_value) = $2 OR UPPER(nfc_tag) = $3
 		LIMIT 1
-	`, cleanNoSpace, strings.ToUpper(clean), "KESH_CARD:"+cleanNoSpace).Scan(&cardID, &payerWalletID, &cardStatus)
+	`, cleanNoSpace, barcodeCandidate, "KESH_CARD:"+cleanNoSpace).Scan(&cardID, &payerWalletID, &cardStatus)
 	if err != nil {
 		return nil, errors.New("cartão virtual KeshVoucher não encontrado")
 	}

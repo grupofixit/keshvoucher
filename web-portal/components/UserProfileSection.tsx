@@ -6,7 +6,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from './AuthContext';
-import { API_BASE_URL } from '../lib/api';
+import { API_BASE_URL, formatKeshIdDigits, formatMT } from '../lib/api';
 import {
   User,
   Shield,
@@ -31,7 +31,56 @@ import {
   Clock,
   LogOut,
   Laptop,
+  Radio,
+  Send,
+  Copy,
+  Fingerprint,
+  BadgeCheck,
+  ArrowUpRight,
 } from 'lucide-react';
+
+interface AccountStatusData {
+  user_id: string;
+  account_type: string;
+  verification_badge: string;
+  bi_number: string;
+  role: string;
+  verified_at?: string;
+}
+
+function getVerificationBadgeInfo(badge?: string): { label: string; style: string } {
+  switch ((badge || '').toUpperCase()) {
+    case 'IDENTITY_VERIFIED':
+      return {
+        label: 'Identidade Verificada',
+        style: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+      };
+    case 'PRO_VERIFIED':
+      return {
+        label: 'Conta Pro',
+        style: 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60',
+      };
+    case 'BUSINESS_VERIFIED':
+      return {
+        label: 'Negócio Verificado',
+        style: 'bg-sky-500/25 text-sky-200 border-sky-400/50',
+      };
+    default:
+      return {
+        label: 'Não Verificada',
+        style: 'bg-slate-800 text-slate-300 border-slate-600/70',
+      };
+  }
+}
+
+interface TxPinSettings {
+  has_tx_pin: boolean;
+  has_send_pin: boolean;
+  has_card_pin: boolean;
+  has_ussd_pin: boolean;
+  nfc_tap_enabled: boolean;
+  require_pin_on_tap: boolean;
+}
 
 interface FullProfileData {
   id: string;
@@ -86,6 +135,23 @@ export const UserProfileSection: React.FC = () => {
   const [ussdPin, setUssdPin] = useState('');
   const [confirmUssdPin, setConfirmUssdPin] = useState('');
   const [isSavingPin, setIsSavingPin] = useState(false);
+
+  // Copiar ID Mãe
+  const [copiedId, setCopiedId] = useState(false);
+
+  // PINs Transacionais & Preferências NFC Tap
+  const [txSettings, setTxSettings] = useState<TxPinSettings | null>(null);
+  const [activePinType, setActivePinType] = useState<'TX' | 'SEND' | 'CARD'>('TX');
+  const [txPinInput, setTxPinInput] = useState('');
+  const [txPinConfirm, setTxPinConfirm] = useState('');
+  const [isSavingTxPin, setIsSavingTxPin] = useState(false);
+  const [isSavingNfc, setIsSavingNfc] = useState(false);
+
+  // Tipo de Conta & Verificação KYC (Upgrade)
+  const [accountStatus, setAccountStatus] = useState<AccountStatusData | null>(null);
+  const [upgradeTarget, setUpgradeTarget] = useState<'PRO' | 'BUSINESS' | 'VERIFIED_BUSINESS'>('PRO');
+  const [upgradeBiOrNuit, setUpgradeBiOrNuit] = useState('');
+  const [isRequestingUpgrade, setIsRequestingUpgrade] = useState(false);
 
   // Sessões
   const [sessions, setSessions] = useState<any[]>([]);
@@ -152,9 +218,41 @@ export const UserProfileSection: React.FC = () => {
     }
   };
 
+  const fetchTxPinSettings = async () => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/security/tx-pin`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        setTxSettings(await res.json());
+      }
+    } catch {
+      // Silencioso em fallback
+    }
+  };
+
+  const fetchAccountStatus = async () => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/account/status`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data: AccountStatusData = await res.json();
+        setAccountStatus(data);
+        if (data.bi_number) setUpgradeBiOrNuit(data.bi_number);
+      }
+    } catch {
+      // Silencioso em fallback
+    }
+  };
+
   useEffect(() => {
     fetchProfile();
     fetchSessions();
+    fetchTxPinSettings();
+    fetchAccountStatus();
   }, [token]);
 
   const showNotification = (msg: string, isErr = false) => {
@@ -284,6 +382,99 @@ export const UserProfileSection: React.FC = () => {
     }
   };
 
+  // Guardar PIN Transacional (TX / SEND / CARD)
+  const handleSaveTxPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (txPinInput.length !== 4) {
+      showNotification('O PIN deve conter exatamente 4 dígitos numéricos.', true);
+      return;
+    }
+    if (txPinInput !== txPinConfirm) {
+      showNotification('Os PINs introduzidos não coincidem.', true);
+      return;
+    }
+    setIsSavingTxPin(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/security/tx-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          pin_type: activePinType,
+          pin: txPinInput,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Erro ao guardar PIN transacional.');
+      }
+      setTxSettings(data);
+      setTxPinInput('');
+      setTxPinConfirm('');
+      const label =
+        activePinType === 'TX'
+          ? 'PIN Geral'
+          : activePinType === 'SEND'
+          ? 'PIN de Envios'
+          : 'PIN de Cartão';
+      showNotification(`${label} atualizado com segurança!`);
+    } catch (err: unknown) {
+      showNotification(
+        err instanceof Error ? err.message : 'Erro ao guardar PIN transacional.',
+        true
+      );
+    } finally {
+      setIsSavingTxPin(false);
+    }
+  };
+
+  // Alternar preferências NFC Tap
+  const handleToggleNfcPref = async (field: 'nfc_tap_enabled' | 'require_pin_on_tap') => {
+    if (!token) return;
+    const current = txSettings?.[field] ?? false;
+    const nextValue = !current;
+    setIsSavingNfc(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/security/tx-pin`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          [field]: nextValue,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Erro ao atualizar preferência NFC.');
+      }
+      setTxSettings(data);
+      showNotification(
+        field === 'nfc_tap_enabled'
+          ? `Tap / NFC ${nextValue ? 'ativado' : 'desativado'} com sucesso!`
+          : `Confirmação de PIN no Tap ${nextValue ? 'ativada' : 'desativada'}!`
+      );
+    } catch (err: unknown) {
+      showNotification(
+        err instanceof Error ? err.message : 'Falha ao atualizar preferência NFC.',
+        true
+      );
+    } finally {
+      setIsSavingNfc(false);
+    }
+  };
+
+  const handleCopyKeshId = async () => {
+    const digits = formatKeshIdDigits(profile?.kesh_id);
+    if (!digits || digits === '—') return;
+    await navigator.clipboard.writeText(digits);
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 1800);
+  };
+
   // Alternar MFA
   const handleToggleMFA = async () => {
     try {
@@ -331,8 +522,44 @@ export const UserProfileSection: React.FC = () => {
     }
   };
 
+  // Submeter pedido de upgrade / verificação KYC
+  const handleRequestUpgrade = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    setIsRequestingUpgrade(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/account/upgrade-request`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          target_account_type: upgradeTarget,
+          bi_or_nuit: upgradeBiOrNuit.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Erro ao submeter pedido de upgrade.');
+      }
+      setAccountStatus(data);
+      showNotification(
+        `Pedido de upgrade para ${upgradeTarget.replace('_', ' ')} submetido com sucesso!`
+      );
+    } catch (err: unknown) {
+      showNotification(
+        err instanceof Error ? err.message : 'Erro ao submeter pedido de upgrade.',
+        true
+      );
+    } finally {
+      setIsRequestingUpgrade(false);
+    }
+  };
+
   const roleInfo = getRoleBadge(profile?.role);
   const RoleIcon = roleInfo.icon;
+  const verificationInfo = getVerificationBadgeInfo(accountStatus?.verification_badge);
 
   return (
     <div className="space-y-6">
@@ -350,36 +577,55 @@ export const UserProfileSection: React.FC = () => {
         </div>
       )}
 
-      {/* Cartão de Identidade FinTech Principal */}
-      <div className="bg-gradient-to-r from-slate-900 via-slate-850 to-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-80 h-80 bg-emerald-500/5 rounded-full blur-3xl -mr-20 -mt-20 pointer-events-none" />
+      {/* Cartão de Identidade FinTech Principal (Hero Modernizado) */}
+      <div className="bg-gradient-to-br from-slate-950 via-slate-900 to-emerald-950/80 border border-slate-700/70 rounded-3xl p-5 sm:p-8 shadow-2xl relative overflow-hidden">
+        <div className="absolute top-0 right-0 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl -mr-24 -mt-24 pointer-events-none" />
+        <div className="absolute bottom-0 left-1/4 w-72 h-72 bg-amber-400/5 rounded-full blur-3xl pointer-events-none" />
+        <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-emerald-400/40 to-transparent pointer-events-none" />
 
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6 relative z-10">
-          <div className="flex items-center gap-5">
-            <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-emerald-600 to-teal-400 flex items-center justify-center font-black text-2xl text-slate-950 shadow-lg shadow-emerald-950/50 ring-4 ring-emerald-500/20">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5 relative z-10">
+          <div className="flex items-center gap-4 sm:gap-5 min-w-0">
+            <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-300 flex items-center justify-center font-black text-xl sm:text-2xl text-slate-950 shadow-lg shadow-emerald-950/60 ring-4 ring-emerald-400/20 shrink-0">
               {profile?.full_name ? profile.full_name.slice(0, 2).toUpperCase() : 'FX'}
             </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2 mb-1">
-                <h1 className="text-2xl font-black text-white tracking-tight">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight truncate">
                   {profile?.full_name || 'Carregando...'}
                 </h1>
-                <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border flex items-center gap-1.5 ${roleInfo.color}`}>
+                <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border flex items-center gap-1.5 ${roleInfo.color}`}>
                   <RoleIcon className="w-3.5 h-3.5" />
                   {roleInfo.label}
                 </span>
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-300 border border-emerald-500/20 flex items-center gap-1">
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
                   <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                   KYC Conforme
                 </span>
               </div>
-              <p className="text-xs text-slate-400 flex items-center gap-3 font-mono">
-                <span>ID Mãe: <strong className="text-emerald-400">{profile?.kesh_id || 'KSH-CUST-000000'}</strong></span>
-                <span>•</span>
-                <span>Username: <strong className="text-slate-300">@{profile?.username || 'user'}</strong></span>
-                <span>•</span>
-                <span>Telefone: <strong className="text-slate-300">{profile?.phone_number || '+258...'}</strong></span>
-              </p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-300 font-mono">
+                <button
+                  type="button"
+                  onClick={handleCopyKeshId}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 transition"
+                  title="Copiar ID Mãe"
+                >
+                  <span className="text-slate-400 font-sans font-semibold">ID Mãe:</span>
+                  <strong className="text-emerald-300 tracking-wider tabular-nums">
+                    {formatKeshIdDigits(profile?.kesh_id)}
+                  </strong>
+                  {copiedId ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-300" />
+                  ) : (
+                    <Copy className="w-3 h-3 text-slate-400" />
+                  )}
+                </button>
+                <span className="text-slate-400">
+                  @<strong className="text-slate-200">{profile?.username || 'user'}</strong>
+                </span>
+                <span className="text-slate-400">
+                  {profile?.phone_number || '—'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -558,8 +804,10 @@ export const UserProfileSection: React.FC = () => {
                   <strong className="text-sm text-white font-semibold">{profile?.full_name || '—'}</strong>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60">
-                  <span className="text-slate-400 font-medium block mb-1">Identificador Mãe Kesh:</span>
-                  <strong className="text-sm font-mono text-emerald-400">{profile?.kesh_id || '—'}</strong>
+                  <span className="text-slate-400 font-medium block mb-1">ID Mãe Kesh (Dígitos):</span>
+                  <strong className="text-sm font-mono text-emerald-400 tracking-wider tabular-nums">
+                    {formatKeshIdDigits(profile?.kesh_id)}
+                  </strong>
                 </div>
                 <div className="p-3.5 rounded-xl bg-slate-800/60 border border-slate-700/60">
                   <span className="text-slate-400 font-medium block mb-1">Email:</span>
@@ -615,6 +863,78 @@ export const UserProfileSection: React.FC = () => {
               <span>Custódia Licenciada Grupo FixIT, Limitada</span>
             </div>
           </div>
+
+          {/* Tipo de Conta & Verificação KYC (Upgrade) */}
+          <div className="lg:col-span-3 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/35 border border-emerald-500/30 rounded-2xl p-6 shadow-xl">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+              <div className="flex items-start gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center shrink-0">
+                  <BadgeCheck className="w-5 h-5" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm sm:text-base font-bold text-white">
+                      Tipo de Conta & Verificação KYC (Upgrade)
+                    </h3>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${verificationInfo.style}`}
+                    >
+                      <BadgeCheck className="w-3.5 h-3.5" />
+                      {verificationInfo.label}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Plano atual:{' '}
+                    <strong className="text-slate-200">
+                      {accountStatus?.account_type || 'PERSONAL'}
+                    </strong>
+                    {accountStatus?.verified_at
+                      ? ` • Verificado em ${new Date(accountStatus.verified_at).toLocaleDateString('pt-MZ')}`
+                      : ' • Desbloqueie mais padrões de cartão, limites superiores e selo oficial.'}
+                  </p>
+                </div>
+              </div>
+
+              <form
+                onSubmit={handleRequestUpgrade}
+                className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0"
+              >
+                <select
+                  value={upgradeTarget}
+                  onChange={(e) =>
+                    setUpgradeTarget(e.target.value as 'PRO' | 'BUSINESS' | 'VERIFIED_BUSINESS')
+                  }
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-700 bg-slate-800 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+                  aria-label="Tipo de conta desejado"
+                >
+                  <option value="PRO">Conta Pro</option>
+                  <option value="BUSINESS">Negócio (Business)</option>
+                  <option value="VERIFIED_BUSINESS">Negócio Verificado</option>
+                </select>
+
+                <input
+                  type="text"
+                  value={upgradeBiOrNuit}
+                  onChange={(e) => setUpgradeBiOrNuit(e.target.value)}
+                  placeholder="BI ou NUIT (opcional)"
+                  className="px-3.5 py-2.5 rounded-xl border border-slate-700 bg-slate-800 text-xs font-mono text-white placeholder:text-slate-500 w-full sm:w-44 focus:outline-none focus:border-emerald-500"
+                />
+
+                <button
+                  type="submit"
+                  disabled={isRequestingUpgrade}
+                  className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-xs font-black flex items-center justify-center gap-1.5 transition whitespace-nowrap shadow-lg shadow-emerald-950/30"
+                >
+                  {isRequestingUpgrade ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                  )}
+                  {isRequestingUpgrade ? 'A enviar...' : 'Pedir Upgrade'}
+                </button>
+              </form>
+            </div>
+          </div>
         </div>
       )}
 
@@ -641,7 +961,7 @@ export const UserProfileSection: React.FC = () => {
               <span className="text-xs font-semibold text-slate-400 block mb-1">Saldo Disponível:</span>
               <div className="flex items-baseline gap-2">
                 <span className="text-4xl sm:text-5xl font-black text-white tracking-tight">
-                  {((profile?.wallet_balance_cents || 0) / 100).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })}
+                  {formatMT(profile?.wallet_balance_cents || 0)}
                 </span>
                 <span className="text-xl font-bold text-emerald-400">MT</span>
               </div>
@@ -698,7 +1018,181 @@ export const UserProfileSection: React.FC = () => {
 
       {/* SUB-ABA 3: SEGURANÇA, SENHA & USSD PIN */}
       {activeSubTab === 'security' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="space-y-6">
+          {/* Painel Visual: PIN Transacional & Preferências NFC Tap */}
+          <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/40 border border-emerald-500/30 rounded-3xl p-5 sm:p-6 shadow-xl">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
+              <div>
+                <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
+                  <Fingerprint className="w-5 h-5 text-emerald-400" />
+                  PIN Transacional & Preferências NFC Tap
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Configure PINs independentes de 4 dígitos para transações gerais, envios e cartão virtual, além do comportamento de aproximação NFC.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                <span className={`px-2 py-0.5 rounded-full border ${txSettings?.has_tx_pin ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-slate-800 text-slate-400 border-slate-700'}`}>
+                  Geral: {txSettings?.has_tx_pin ? 'Ativo' : 'Padrão'}
+                </span>
+                <span className={`px-2 py-0.5 rounded-full border ${txSettings?.has_send_pin ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-slate-800 text-slate-400 border-slate-700'}`}>
+                  Envios: {txSettings?.has_send_pin ? 'Ativo' : 'Padrão'}
+                </span>
+                <span className={`px-2 py-0.5 rounded-full border ${txSettings?.has_card_pin ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-slate-800 text-slate-400 border-slate-700'}`}>
+                  Cartão: {txSettings?.has_card_pin ? 'Ativo' : 'Padrão'}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+              {/* Configurar PINs por Tipo */}
+              <form onSubmit={handleSaveTxPin} className="space-y-4 bg-slate-800/50 border border-slate-700/70 rounded-2xl p-4">
+                <div className="grid grid-cols-3 gap-1.5 bg-slate-900/80 p-1 rounded-xl">
+                  {(
+                    [
+                      { id: 'TX', label: 'PIN Geral', icon: Shield },
+                      { id: 'SEND', label: 'PIN Envios', icon: Send },
+                      { id: 'CARD', label: 'PIN Cartão', icon: CreditCard },
+                    ] as const
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const active = activePinType === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          setActivePinType(item.id);
+                          setTxPinInput('');
+                          setTxPinConfirm('');
+                        }}
+                        className={`py-2 px-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                          active
+                            ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                            : 'text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      Novo PIN (4 dígitos)
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={txPinInput}
+                      onChange={(e) => setTxPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="••••"
+                      className="w-full text-center tracking-[0.35em] font-mono text-lg bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                      Confirmar PIN
+                    </label>
+                    <input
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={txPinConfirm}
+                      onChange={(e) => setTxPinConfirm(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                      placeholder="••••"
+                      className="w-full text-center tracking-[0.35em] font-mono text-lg bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white focus:outline-none focus:border-emerald-500"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSavingTxPin || txPinInput.length !== 4}
+                  className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-black text-xs transition flex items-center justify-center gap-2"
+                >
+                  {isSavingTxPin ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Key className="w-4 h-4" />}
+                  Guardar{' '}
+                  {activePinType === 'TX'
+                    ? 'PIN Geral'
+                    : activePinType === 'SEND'
+                    ? 'PIN de Envios'
+                    : 'PIN de Cartão'}
+                </button>
+              </form>
+
+              {/* Toggles NFC Tap */}
+              <div className="space-y-3 bg-slate-800/50 border border-slate-700/70 rounded-2xl p-4 flex flex-col justify-center">
+                <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-900/70 border border-slate-700/60">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                      <Radio className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-white">Ativar Tap / NFC</p>
+                      <p className="text-[11px] text-slate-400">
+                        Torna o seu cartão visível (nome mascarado) para agentes próximos via NFC.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(txSettings?.nfc_tap_enabled)}
+                    disabled={isSavingNfc}
+                    onClick={() => handleToggleNfcPref('nfc_tap_enabled')}
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ${
+                      txSettings?.nfc_tap_enabled ? 'bg-emerald-500' : 'bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 mt-0.5 ${
+                        txSettings?.nfc_tap_enabled ? 'translate-x-5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-900/70 border border-slate-700/60">
+                  <div className="flex items-start gap-3">
+                    <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+                      <Lock className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-white">Pedir PIN no Tap</p>
+                      <p className="text-[11px] text-slate-400">
+                        Exige confirmação do PIN de Cartão sempre que aprovar um pagamento por aproximação.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(txSettings?.require_pin_on_tap)}
+                    disabled={isSavingNfc}
+                    onClick={() => handleToggleNfcPref('require_pin_on_tap')}
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ${
+                      txSettings?.require_pin_on_tap ? 'bg-amber-400' : 'bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 mt-0.5 ${
+                        txSettings?.require_pin_on_tap ? 'translate-x-5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Card PIN USSD (*777#) */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
             <div className="flex items-center justify-between">
@@ -860,6 +1354,7 @@ export const UserProfileSection: React.FC = () => {
                 {profile?.failed_login_attempts || 0} / 5
               </strong>
             </div>
+          </div>
           </div>
         </div>
       )}

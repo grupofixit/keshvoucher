@@ -24,6 +24,7 @@ import {
   Briefcase,
   Compass,
   History,
+  BookOpen,
 } from 'lucide-react';
 
 interface DashboardSidebarProps {
@@ -160,6 +161,13 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
           label: 'Perfil & Segurança',
           icon: User,
           badge: 'KYC',
+          roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
+        },
+        {
+          id: 'docs' as TabType,
+          label: 'Como Usar / Guia',
+          icon: BookOpen,
+          badge: 'Ajuda',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
       ],

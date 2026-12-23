@@ -4,8 +4,12 @@
 
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { API_BASE_URL } from '../lib/api';
+
+const INACTIVITY_LIMIT_MS = 5 * 60 * 1000; // 5 minutos
+const ACTIVITY_CHECK_INTERVAL_MS = 30 * 1000; // 30 segundos
+const PROACTIVE_REFRESH_INTERVAL_MS = 10 * 60 * 1000; // 10 minutos
 
 export interface UserProfile {
   id: string;
@@ -43,6 +47,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [balanceCents, setBalanceCents] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(true);
 
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastRefreshRef = useRef<number>(Date.now());
+  const refreshFnRef = useRef<() => Promise<void>>(async () => {});
+  const logoutFnRef = useRef<() => Promise<void>>(async () => {});
+
   useEffect(() => {
     // Restaurar sessão do localStorage
     const savedToken = localStorage.getItem('kesh_access_token');
@@ -63,8 +72,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     if (token) {
+      lastActivityRef.current = Date.now();
+      lastRefreshRef.current = Date.now();
       refreshProfile();
     }
+  }, [token]);
+
+  // Monitorizar atividade do utilizador (idle timeout 5min + refresh proativo 10min)
+  useEffect(() => {
+    if (!token) return;
+
+    const updateActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
+
+    const events: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+    ];
+    events.forEach((evt) => window.addEventListener(evt, updateActivity, { passive: true }));
+
+    const intervalId = window.setInterval(() => {
+      const now = Date.now();
+      if (now - lastActivityRef.current > INACTIVITY_LIMIT_MS) {
+        try {
+          localStorage.setItem(
+            'kesh_logout_reason',
+            'Sessão encerrada após 5 minutos de inatividade por segurança.'
+          );
+        } catch {
+          // Ignora erro de storage
+        }
+        logoutFnRef.current();
+        return;
+      }
+
+      if (now - lastRefreshRef.current >= PROACTIVE_REFRESH_INTERVAL_MS) {
+        lastRefreshRef.current = now;
+        refreshFnRef.current();
+      }
+    }, ACTIVITY_CHECK_INTERVAL_MS);
+
+    return () => {
+      events.forEach((evt) => window.removeEventListener(evt, updateActivity));
+      window.clearInterval(intervalId);
+    };
   }, [token]);
 
   const refreshProfile = async () => {
@@ -215,6 +270,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem('kesh_refresh_token');
     localStorage.removeItem('kesh_user_profile');
   };
+
+  refreshFnRef.current = handleRefreshToken;
+  logoutFnRef.current = logout;
 
   return (
     <AuthContext.Provider

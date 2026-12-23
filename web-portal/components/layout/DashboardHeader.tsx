@@ -84,6 +84,10 @@ const tabTitles: Record<TabType, { title: string; subtitle: string }> = {
     title: 'Minha Carteira & Perfil do Utilizador',
     subtitle: 'Dados cadastrais, segurança da conta, PIN USSD e alternador de personas',
   },
+  docs: {
+    title: 'Como Usar o KeshVoucher',
+    subtitle: 'Guia visual, segurança, códigos rápidos e ajuda passo a passo',
+  },
 };
 
 export const DashboardHeader: React.FC<DashboardHeaderProps> = ({

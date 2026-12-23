@@ -475,3 +475,71 @@
   - Adicionado o cabeçalho `Authorization: Bearer <token>` e `X-Idempotency-Key` nas chamadas `POST /api/v1/pos/issue`, `POST /api/v1/pos/direct-topup` e `POST /api/v1/deposit-codes/fulfill`.
   - Removidos os blocos `catch` de simulação silenciosa que geravam `mockPin`s aleatórios sem dígito verificador de Luhn e recibos falsos de recarga direta sem persistência na base de dados; agora erros reais da API são exibidos ao operador e o saldo é atualizado via `refreshProfile()`.
   - `tsc --noEmit` no `web-portal/` passou com **0 erros**.
+
+
+---
+
+## 18. Protocolo de Handshake em 2 Fases, Aproximação Bidirecional (Receber ↔ Enviar), Notificações Reais & Tracking Completo
+
+### [2026-12-23] — Orquestrador Principal + 3 Agentes Especialistas (Execução Paralela)
+- [x] **Base de Dados (`backend/internal/database/migrations.go`)**:
+  - Tabelas criadas: `tx_handshakes`, `tx_tracking_events` (+ `idx_tx_tracking_tx`) e `proximity_sessions` (+ `idx_proximity_sessions_status_expires`).
+  - Adicionados `'HANDSHAKE_TRANSFER'` e `'STORE_TOKEN_REFUND'` em `ledger_transactions_tx_type_check`.
+- [x] **Handshake em 2 Fases & Tracking (`backend/internal/topup/handshake.go`)**:
+  - `ExecuteHandshakeTransfer`: verifica remetente e destinatário (case-insensitive `kesh_id`/`username`/telefone normalizado `+258` ou 9 dígitos em `CONSUMER`/`AGENT`/`MERCHANT`) **antes de qualquer débito**. Em falha, regista `ABORTED` e notifica remetente com **zero débito**. Em sucesso, debita e credita atomicamente com `FOR UPDATE NOWAIT` ordenado por UUID, `tx_fingerprint` SHA-256 e **7 passos de tracking** em `tx_tracking_events`.
+  - `GetTransactionTracking`: timeline completa (ou síntese de 4 passos para registos antigos).
+  - `StartProximityReceive`, `ListActiveProximityReceivers`, `GetProximitySessionStatus` e `SendProximityPayment` (reaproveita `ExecuteHandshakeTransfer` com canal `PROXIMITY`).
+  - `CancelAndRefundStoreToken`: devolve 100% do saldo de tokens 6D `PENDING` não usados (`SYSTEM_ESCROW` → carteira do cliente).
+- [x] **Notificações Reais (`backend/cmd/server/main.go`)**:
+  - Notificações disparadas em todos os fluxos críticos: `store-pay/consume`, `store-pay/pay-code` (sucesso e falha), `store-pay/{code}/cancel`, `merchant/topup`, `card/approvals/{id}/decide`, `wallet/cashout` (sucesso e falha), `wallet/topup/voucher` e `wallet/topup/{id}/confirm`.
+  - 7 novas rotas: `/handshake/transfer`, `/wallet/transactions/{id}/tracking`, `/proximity/receive`, `/proximity/receivers`, `/proximity/sessions/{id}`, `/proximity/send` e `/store-pay/{code}/cancel`.
+- [x] **Frontend (`StorePaymentSection.tsx`, `DetailedHistorySection.tsx`)**:
+  - `Pagar → Código Loja` usa `/api/v1/handshake/transfer` com badge **`Handshake Verificado ✓`** + `fingerprint`.
+  - `Meu QR (Receber)` ganhou o radar **`Aproximação (Receber)`** (polling 3s → banner **`Recebeste Pagamento por Aproximação!`**).
+  - `Pagar → Aproximar` lista recetores ativos próximos e executa handshake instantâneo com 1 clique.
+  - Token 6D pendente ganhou botão **`Cancelar e Devolver Saldo`**.
+  - Modal de Recibo em `DetailedHistorySection.tsx` renderiza a **timeline vertical completa de tracking** do início até ao destino.
+  - `tsc --noEmit` → **`TSC_OK`** (0 erros).
+
+
+---
+
+## 19. Códigos Sem Prefixo (Namespace Seguro), Mascaramento de Nomes, Cartões SVG Fullscreen, PIN Transacional & Perfil Modernizado
+
+### [2026-12-23] — Orquestrador Principal + 3 Agentes Especialistas (Execução Paralela)
+- [x] **Backend — Códigos sem Prefixo, Mascaramento & PINs (`migrations.go`, `topup/security_pins.go`, `virtual_card.go`, `handshake.go`)**:
+  - Novas colunas em `users`: `tx_pin_hash`, `pin_send_hash`, `pin_card_hash`, `nfc_tap_enabled` e `require_pin_on_tap`.
+  - `MaskFullName` (UTF-8 safe: 1º nome completo + restantes mascarados mantendo 1ª e última letra) e `DigitsOnlyKeshID`.
+  - `GetTxPinSettings`, `SaveTxPinSettings` (bcrypt) e `VerifyTxPin` (fallback específico → geral → PIN USSD).
+  - `ListNearbyNFCCards` (cartões `ACTIVE` com `nfc_tap_enabled = TRUE` e nomes mascarados).
+  - `CreateCardPaymentRequest` aceita **8 dígitos** (adiciona `KVC-` automaticamente); `ExecuteHandshakeTransfer` resolve **6 dígitos** como ID Mãe (`KSH-CUST-`/`AGENT-`/`MERCH-`/`ADM-`) sem conflito com telefones de 9 dígitos ou tokens.
+- [x] **API (`backend/cmd/server/main.go`)**:
+  - `/api/v1/security/tx-pin` (`GET /`, `POST /`, `POST /verify`), `GET /api/v1/card/nearby-nfc`, e verificação opcional de `pin` em `POST /api/v1/card/approvals/{id}/decide`.
+- [x] **Frontend (`web-portal/`)**:
+  - `lib/api.ts`: `formatKeshIdDigits` e `maskFullName`.
+  - `PinConfirmModal.tsx` *(novo)*: popup estilo PayPal/Capitec com **Para quem, Valor em `MT`, Finalidade, Data/Hora** e teclado de **PIN de 4 dígitos**.
+  - `VirtualCardSection.tsx`: patterns SVG geométricos (guilloché, ondas, chip EMV) nos 5 temas, **clique → Modal Fullscreen Landscape Horizontal**, **Lista de Cartões Próximos NFC** com nomes mascarados, entrada `KVC-` + **8 dígitos**, e `PinConfirmModal` nas aprovações Capitec.
+  - `UserProfileSection.tsx` & `UserCard.tsx`: **ID Mãe exibido apenas com dígitos** (sem telefone), visual modernizado e painel **PIN Transacional & Preferências NFC Tap**.
+  - `tsc --noEmit` → **`TSC_OK`** (0 erros).
+
+
+---
+
+## 20. UX Polish Final — Cartão Horizontal (×, 5x Tooltip, Patterns), Upgrade no Perfil, Auto-Logout 5 min, InfoTip (i) & Guia "Como usar o KeshVoucher"
+
+### [2026-12-23] — Orquestrador Principal + 2 Agentes Especialistas (Execução Paralela)
+- [x] **Cartão Virtual (`web-portal/components/VirtualCardSection.tsx`)**:
+  - Adicionado botão **`×`** proeminente (`fixed top-4 right-4`) + tecla `Escape` para fechar o modo horizontal.
+  - Removido botão explícito "Ver Horizontal" — clicar no cartão abre o modo horizontal diretamente.
+  - Tooltip `"Toque no cartão para abrir em modo horizontal"` exibido até **5 vezes** via `localStorage` (`kesh_card_horiz_tip_count`).
+  - Seletor de **Temas / Padrões SVG** (`kesh_card_pattern`): **2 opções** para contas básicas (`Ondas`, `Minimalista`) e **4 opções** para níveis superiores (`Ondas`, `Guilloché`, `Malha`, `Minimalista`).
+  - Bloco de Upgrade de Conta / KYC removido do ecrã do cartão.
+- [x] **Perfil (`web-portal/components/UserProfileSection.tsx`)**:
+  - Adicionada a secção **Tipo de Conta & Verificação KYC (Upgrade)** com `verification_badge` e submissão de pedido (`PRO`, `BUSINESS`, `VERIFIED_BUSINESS` + BI/NUIT).
+- [x] **Sessão & Inatividade (`web-portal/components/AuthContext.tsx`)**:
+  - **Auto-logout após 5 minutos de inatividade** (monitorização de eventos de interação + verificação a cada 30s + aviso em `kesh_logout_reason`).
+  - **Renovação proativa do token a cada 10 min enquanto ativo** (sessão nunca expira com o utilizador online).
+- [x] **InfoTip `(i)` & Guia "Como usar o KeshVoucher" (`InfoTip.tsx`, `DocsSection.tsx`, `app/page.tsx`)**:
+  - Novo componente compacto **`InfoTip.tsx`** (`(i)`) com popover contextual e link direto `"Ver guia completo →"`.
+  - Nova página **`DocsSection.tsx`** (`Como Usar`) com 7 secções (`inicio`, `vouchers`, `pagar`, `cartao`, `historico`, `seguranca`, `agentes`) e tabela **"Códigos KeshVoucher sem confusão"**.
+  - `tsc --noEmit` no `web-portal/` passou com **0 erros**.
