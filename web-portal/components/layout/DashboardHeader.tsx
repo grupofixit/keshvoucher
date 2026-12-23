@@ -9,16 +9,17 @@ import { UserProfile } from '../AuthContext';
 import { TabType } from '../Header';
 import { UserDropdown } from './UserDropdown';
 import { NotificationBell } from '../NotificationBell';
+import { formatMT } from '../../lib/api';
 import {
   Menu,
   Shield,
-  Coins,
   Wallet,
-  Sparkles,
+  Search,
 } from 'lucide-react';
 
-interface DashboardHeaderProps {
+export interface DashboardHeaderProps {
   onMenuClick: () => void;
+  onOpenSearch?: () => void;
   activeTab: TabType;
   user: UserProfile | null;
   balanceCents: number;
@@ -29,69 +30,70 @@ interface DashboardHeaderProps {
 
 const tabTitles: Record<TabType, { title: string; subtitle: string }> = {
   backoffice: {
-    title: 'Backoffice FixIT & Custódia Central',
-    subtitle: 'Gestão de liquidação, escrow, taxas e conciliação contábil',
+    title: 'Backoffice',
+    subtitle: 'Custódia, taxas e conciliação',
   },
   developer: {
-    title: 'Portal Developer & Integrações SDK',
-    subtitle: 'Chaves de API, webhooks e documentação para comerciantes',
+    title: 'Portal Dev',
+    subtitle: 'Chaves de API e webhooks',
   },
   enterprise: {
-    title: 'Operações Pro & Automação Enterprise',
-    subtitle: 'DLQ Webhooks, Batch Minting AES-256-GCM, Float Sub-Agentes e Vouchers Locked',
+    title: 'Operações Pro',
+    subtitle: 'Batch, DLQ e sub-agentes',
   },
   agent: {
-    title: 'Terminal POS de Vendas e Recargas',
-    subtitle: 'Emissão de talões térmicos e recarga direta de carteiras',
+    title: 'Terminal POS',
+    subtitle: 'Emissão e recarga rápida',
   },
   cashin: {
-    title: 'Depósito na Conta (Cash-In / Top-Up)',
-    subtitle: 'Carregue a sua carteira via M-Pesa, e-Mola, mKesh, SIMOrede ou KeshPin',
+    title: 'Depositar',
+    subtitle: 'Cash-In & extrato',
   },
   storepay: {
-    title: 'KeshPay • Pagar & Receber',
-    subtitle: 'Numpad Cash App, Código de Loja/Vendedor, Radar e Token 6D',
+    title: 'KeshPay',
+    subtitle: 'Pagar & receber em segundos',
   },
   card: {
-    title: 'Cartão Virtual KeshVoucher',
-    subtitle: 'Código de barras, aproximação e aprovação instantânea estilo Capitec',
+    title: 'Cartão Virtual',
+    subtitle: 'Código de barras & NFC Tap',
   },
   history: {
-    title: 'Histórico & Rastreio Auditável',
-    subtitle: 'Extrato completo com contraparte, canal, localização e SHA-256 tx_fingerprint',
+    title: 'Extrato',
+    subtitle: 'Rastreio completo SHA-256',
   },
   split: {
-    title: 'Split & Troco Digital Independente',
-    subtitle: 'Fracionamento de KeshPins com envio de novo PIN por SMS',
+    title: 'Split & Troco',
+    subtitle: 'Dividir ou combinar KeshPins',
   },
   vas: {
-    title: 'Serviços de Valor Acrescentado (VAS)',
-    subtitle: 'Recargas móveis M-Pesa, e-Mola, mKesh e eletricidade Credelec',
+    title: 'Recargas & VAS',
+    subtitle: 'Saldo móvel e Credelec',
   },
   arcade: {
-    title: 'Kesh Arcade & Gamificação',
-    subtitle: 'Gire a Roda da Sorte de 6 slots com 5% de chance de prémios Kesh',
+    title: 'Kesh Arcade',
+    subtitle: 'Prémios e diversão',
   },
   pillars: {
-    title: 'Hub 8 Pilares KeshVoucher',
-    subtitle: 'Verificar PIN, Gift Voucher, Cash-Out (IVA 16%), Payment Links e Maker-Checker',
+    title: 'Hub Serviços',
+    subtitle: 'Verificar PIN, Gift e Cash-Out',
   },
   ussd: {
-    title: 'Simulador USSD Nacional (*777#)',
-    subtitle: 'Terminal virtual de autoatendimento bancário e registo KYC',
+    title: 'USSD *777#',
+    subtitle: 'Acesso offline',
   },
   profile: {
-    title: 'Minha Carteira & Perfil do Utilizador',
-    subtitle: 'Dados cadastrais, segurança da conta, PIN USSD e alternador de personas',
+    title: 'Perfil',
+    subtitle: 'KYC, PIN e preferências',
   },
   docs: {
-    title: 'Como Usar o KeshVoucher',
-    subtitle: 'Guia visual, segurança, códigos rápidos e ajuda passo a passo',
+    title: 'Como Usar',
+    subtitle: 'Guia rápido KeshVoucher',
   },
 };
 
 export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
   onMenuClick,
+  onOpenSearch,
   activeTab,
   user,
   balanceCents,
@@ -100,27 +102,25 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
   onOpenSecurity,
 }) => {
   const currentTabInfo = tabTitles[activeTab] || {
-    title: 'Painel KeshVoucher',
-    subtitle: 'Ecossistema Financeiro Digital de Moçambique',
+    title: 'KeshVoucher',
+    subtitle: '1 Kesh = 1 MT',
   };
 
-  const balanceMT = (balanceCents / 100).toLocaleString('pt-MZ', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const balanceMT = formatMT(balanceCents);
 
   return (
-    <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/80 h-[72px] sticky top-0 z-40">
-      <div className="flex items-center justify-between h-full px-4 sm:px-8 gap-3">
-        {/* Left: Mobile Menu Toggle + Breadcrumb Title */}
-        <div className="flex items-center gap-3 min-w-0">
+    <header className="bg-white/90 backdrop-blur-xl border-b border-slate-200/75 h-[64px] lg:h-[72px] sticky top-0 z-40">
+      <div className="flex items-center justify-between h-full px-3.5 sm:px-6 lg:px-8 gap-2.5">
+        {/* Left: Mobile Logo/Menu + Compact Title */}
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
+            type="button"
             onClick={onMenuClick}
-            className="lg:hidden p-2 rounded-xl text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition shrink-0"
-            title="Abrir Menu Lateral"
+            className="lg:hidden p-2 rounded-xl text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center"
+            title="Abrir Menu"
             aria-label="Abrir Menu Lateral"
           >
-            <Menu className="w-5 h-5" />
+            <Menu className="w-5 h-5" aria-hidden="true" />
           </button>
 
           <div className="min-w-0">
@@ -133,34 +133,62 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
           </div>
         </div>
 
-        {/* Right: Balance Pill, Security Modal Toggle, User Dropdown */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          {/* Emerald Live Balance Pill */}
-          <div className="hidden md:flex items-center gap-2.5 px-3.5 py-1.5 rounded-xl bg-emerald-50/90 border border-emerald-200/80 shadow-sm">
-            <div className="w-6 h-6 rounded-lg bg-emerald-600/10 flex items-center justify-center">
-              <Wallet className="w-3.5 h-3.5 text-emerald-700" />
-            </div>
-            <div className="text-right">
-              <span className="text-[9px] text-emerald-700/80 uppercase font-extrabold tracking-wider block leading-none">
-                Saldo Live
-              </span>
-              <span className="text-xs font-black text-slate-900 tabular-nums">
-                {balanceMT} <span className="text-emerald-700">MT</span>
-              </span>
-            </div>
-          </div>
+        {/* Center: Desktop Quick-Jump Command Search Pill */}
+        {onOpenSearch && (
+          <button
+            type="button"
+            onClick={onOpenSearch}
+            className="hidden xl:flex items-center gap-2.5 w-72 px-3.5 py-2 rounded-xl bg-slate-100/80 hover:bg-slate-100 border border-slate-200/70 text-slate-500 text-xs font-medium transition"
+            aria-label="Pesquisar ação rápida (Ctrl+K)"
+          >
+            <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+            <span className="flex-1 text-left truncate">Ação rápida...</span>
+            <kbd className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-400">
+              Ctrl K
+            </kbd>
+          </button>
+        )}
+
+        {/* Right: Quick Search (md), Balance Pill, Bell, Security, Avatar */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {onOpenSearch && (
+            <button
+              type="button"
+              onClick={onOpenSearch}
+              className="xl:hidden p-2 rounded-xl text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 transition min-h-[40px] min-w-[40px] flex items-center justify-center"
+              aria-label="Pesquisa rápida"
+              title="Pesquisa rápida (Ctrl+K)"
+            >
+              <Search className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+
+          {/* Compact Live Balance Pill (visible from sm+) */}
+          <button
+            type="button"
+            onClick={() => onSwitchTab('cashin')}
+            className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-50/90 hover:bg-emerald-100/80 border border-emerald-200/80 transition"
+            title="Ir para Carteira / Depositar"
+          >
+            <Wallet className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
+            <span className="text-xs font-black text-slate-900 tabular-nums whitespace-nowrap">
+              {balanceMT} <span className="text-emerald-700">MT</span>
+            </span>
+          </button>
 
           {/* Notification Bell */}
           <NotificationBell />
 
           {/* Compact Security Button */}
           <button
+            type="button"
             onClick={onOpenSecurity}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white transition font-bold text-xs shadow-sm"
-            title="Abrir Centro de Segurança & Auditoria FinTech"
+            className="hidden md:flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white transition font-bold text-xs shadow-sm"
+            title="Segurança & Auditoria"
+            aria-label="Abrir Segurança e Auditoria"
           >
-            <Shield className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden sm:inline">Segurança</span>
+            <Shield className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+            <span className="hidden lg:inline">Segurança</span>
           </button>
 
           {/* User Profile Dropdown */}
@@ -175,4 +203,3 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
     </header>
   );
 };
-

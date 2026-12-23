@@ -543,3 +543,31 @@
   - Novo componente compacto **`InfoTip.tsx`** (`(i)`) com popover contextual e link direto `"Ver guia completo →"`.
   - Nova página **`DocsSection.tsx`** (`Como Usar`) com 7 secções (`inicio`, `vouchers`, `pagar`, `cartao`, `historico`, `seguranca`, `agentes`) e tabela **"Códigos KeshVoucher sem confusão"**.
   - `tsc --noEmit` no `web-portal/` passou com **0 erros**.
+
+
+---
+
+## 21. Experiência Minimalista Native-Mobile & Elite-Desktop (WCAG 2.1 AA, Bottom Nav, Command Palette & Modo Privacidade)
+
+### [2026-12-23] — Orquestrador Principal (Guiado pelas skills `frontend-developer` & `frontend-mobile-development-component-scaffold`)
+- [x] **Navegação Mobile Nativa (`web-portal/components/layout/MobileBottomNav.tsx`)**:
+  - Barra inferior fixa *frosted-glass* (`lg:hidden`, `env(safe-area-inset-bottom)`) com 5 pontos de toque ≥48px: *Depositar*, *Cartão*, **FAB central elevado `Pagar`**, *Extrato* e *Mais* (abre drawer).
+  - Atributos WCAG: `aria-label`, `aria-current="page"`, `aria-hidden` nos ícones decorativos e anéis `focus-visible`.
+- [x] **Command Palette Rápida (`web-portal/components/layout/CommandPalette.tsx`)**:
+  - Atalho global **`Ctrl+K` / `⌘K`** + pill de pesquisa no cabeçalho para saltar para qualquer transação ou ecrã em 1–2 cliques (com navegação por setas `↑↓`, `Enter` e `Escape`).
+- [x] **Shell Desktop/Mobile Calm & Acessível (`DashboardLayout.tsx`, `DashboardHeader.tsx`, `UserCard.tsx`, `globals.css`, `app/page.tsx`)**:
+  - Link acessível **"Ir para o conteúdo principal"** (*skip link*), `:focus-visible` global em esmeralda, suporte a `prefers-reduced-motion` e fundo sereno `#f6f8f7`.
+  - **`UserCard.tsx`**: botão **Ocultar/Mostrar Saldo** (`Eye` / `EyeOff`, persistido em `localStorage`), `ID Mãe` numérico copiável e 4 ações diretas (48–72px touch target).
+  - **Modo foco inteligente em `app/page.tsx`**: landing padrão `storepay` para consumidores, `UserCard` apenas nos hubs principais (evita scroll desnecessário em sub-telas no telemóvel) e spinner esmeralda harmonizado.
+
+
+---
+
+## 22. Página Hosted de Checkout para Payment Links (`/pay/[slug]`)
+
+### [2026-12-23] — Orquestrador Principal
+- [x] **Rota dinâmica criada (`web-portal/app/pay/[slug]/page.tsx`)**:
+  - Corrige o erro **404** ao abrir links gerados no Hub 8 Pilares (ex.: `http://localhost:3000/pay/ksh-3963f285`) em qualquer navegador ou conta.
+  - Consulta pública `GET /api/v1/payment-links/{slug}` com exibição do montante em `MT`, título, descrição, estado (`ATIVO`, `PAGO`, `EXPIRED`) e validade.
+  - **Login inline rápido** caso o navegador/utilizador ainda não tenha sessão ativa (`POST /api/v1/auth/login`), seguido de pagamento idempotente (`POST /api/v1/payment-links/{slug}/pay` com `Authorization: Bearer` e `X-Idempotency-Key`) e recibo de confirmação.
+  - Alinhamento do contrato JSON: lê `data.payment_link` (retornado pelo Go backend) e corrige `expires_hours` em `web-portal/components/PillarsHubSection.tsx` (antes enviava `expires_in_hours`).

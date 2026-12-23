@@ -113,7 +113,7 @@ function PortalContent() {
     setActiveTab('docs');
   };
 
-  // Garantir que a aba inicial seja compatível com a role do utilizador
+  // Garantir que a aba inicial seja a mais rápida e compatível com a role do utilizador
   useEffect(() => {
     if (!user) return;
     const role = user.role || 'CONSUMER';
@@ -122,16 +122,16 @@ function PortalContent() {
     } else if (role === 'MERCHANT_ADMIN' && activeTab === 'backoffice') {
       setActiveTab('developer');
     } else if (role === 'CONSUMER' && (activeTab === 'backoffice' || activeTab === 'developer' || activeTab === 'agent')) {
-      setActiveTab('split');
+      setActiveTab('storepay');
     }
   }, [user]);
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center space-y-3 text-slate-400">
-        <RefreshCw className="w-8 h-8 animate-spin text-purple-500" />
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center space-y-3 text-slate-300">
+        <RefreshCw className="w-8 h-8 animate-spin text-emerald-500" aria-hidden="true" />
         <span className="text-xs font-semibold tracking-wide">
-          A validar credenciais FinTech KeshVoucher...
+          A preparar a sua carteira KeshVoucher...
         </span>
       </div>
     );
@@ -142,6 +142,9 @@ function PortalContent() {
     return <AuthLoginScreen />;
   }
 
+  // Mostrar cartão resumo hero apenas nos hubs principais (evita scroll desnecessário em sub-telas)
+  const showHeroCard = ['backoffice', 'developer', 'agent', 'cashin', 'storepay'].includes(activeTab);
+
   return (
     <DashboardLayout
       activeTab={activeTab}
@@ -151,18 +154,20 @@ function PortalContent() {
       onLogout={logout}
       onOpenSecurity={() => setIsSecurityModalOpen(true)}
     >
-      {/* Top Welcome UserCard Banner */}
-      <UserCard
-        user={user}
-        balanceCents={balanceCents}
-        onNavigate={(tab) => setActiveTab(tab)}
-      />
+      {/* Top Welcome UserCard Banner (apenas nos hubs principais) */}
+      {showHeroCard && (
+        <UserCard
+          user={user}
+          balanceCents={balanceCents}
+          onNavigate={(tab) => setActiveTab(tab)}
+        />
+      )}
 
       {/* Contextual Help InfoTip Bar */}
       {activeTab !== 'docs' && (
-        <div className="flex items-center justify-end mt-4 mb-2">
+        <div className={`flex items-center justify-end ${showHeroCard ? 'mt-1' : ''} mb-3`}>
           <InfoTip
-            label="Ajuda desta secção"
+            label="Ajuda"
             title={TAB_HELP_MAP[activeTab].title}
             description={TAB_HELP_MAP[activeTab].description}
             sectionId={TAB_HELP_MAP[activeTab].sectionId}

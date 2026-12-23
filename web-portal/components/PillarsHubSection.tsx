@@ -436,7 +436,7 @@ export const PillarsHubSection: React.FC = () => {
           description: linkDescription.trim() || linkTitle.trim(),
           amount_cents: amountCents,
           reference: linkReference.trim() || undefined,
-          expires_in_hours: Math.max(1, parseInt(linkExpiresHours, 10) || 72),
+          expires_hours: Math.max(1, parseInt(linkExpiresHours, 10) || 72),
         }),
       });
       const data = await res.json().catch(() => ({}));
