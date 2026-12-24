@@ -5,7 +5,7 @@
 'use client';
 
 import React from 'react';
-import { UserProfile } from '../AuthContext';
+import { UserProfile, useAuth } from '../AuthContext';
 import { TabType } from '../Header';
 import { UserDropdown } from './UserDropdown';
 import { NotificationBell } from '../NotificationBell';
@@ -29,6 +29,30 @@ export interface DashboardHeaderProps {
 }
 
 const tabTitles: Record<TabType, { title: string; subtitle: string }> = {
+  home: {
+    title: 'Início',
+    subtitle: 'Resumo, Quick Send e KeshPins ativos',
+  },
+  pocket: {
+    title: 'My Pocket',
+    subtitle: 'Vouchers ativos, usados e expirados',
+  },
+  contacts: {
+    title: 'Contactos',
+    subtitle: 'Favoritos e envio rápido',
+  },
+  paybill: {
+    title: 'Serviços (Pay Bill)',
+    subtitle: 'Credelec, FIPAG, TV e Recargas (Demo)',
+  },
+  groups: {
+    title: 'Carteiras de Grupo',
+    subtitle: 'Família, amigos e trabalho',
+  },
+  escrow: {
+    title: 'Escrow P2P',
+    subtitle: 'Compra e venda protegida',
+  },
   backoffice: {
     title: 'Backoffice',
     subtitle: 'Custódia, taxas e conciliação',
@@ -101,22 +125,29 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
   onSwitchTab,
   onOpenSecurity,
 }) => {
+  const { hideBalance, balanceStatus } = useAuth();
   const currentTabInfo = tabTitles[activeTab] || {
     title: 'KeshVoucher',
     subtitle: '1 Kesh = 1 MT',
   };
 
-  const balanceMT = formatMT(balanceCents);
+  const balanceDisplay = hideBalance
+    ? '••••••'
+    : balanceStatus === 'loading'
+    ? '...'
+    : balanceStatus === 'error'
+    ? '—'
+    : formatMT(balanceCents);
 
   return (
-    <header className="bg-white/90 backdrop-blur-xl border-b border-slate-200/75 h-[64px] lg:h-[72px] sticky top-0 z-40">
+    <header className="bg-white/90 backdrop-blur-xl border-b border-slate-200/75 h-[64px] sticky top-0 z-40">
       <div className="flex items-center justify-between h-full px-3.5 sm:px-6 lg:px-8 gap-2.5">
         {/* Left: Mobile Logo/Menu + Compact Title */}
         <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={onMenuClick}
-            className="lg:hidden p-2 rounded-xl text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition shrink-0 min-h-[40px] min-w-[40px] flex items-center justify-center"
+            className="lg:hidden p-2 rounded-xl text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 transition shrink-0 min-h-[48px] min-w-[48px] flex items-center justify-center"
             title="Abrir Menu"
             aria-label="Abrir Menu Lateral"
           >
@@ -172,7 +203,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
           >
             <Wallet className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
             <span className="text-xs font-black text-slate-900 tabular-nums whitespace-nowrap">
-              {balanceMT} <span className="text-emerald-700">MT</span>
+              {balanceDisplay} <span className="text-emerald-700">MT</span>
             </span>
           </button>
 

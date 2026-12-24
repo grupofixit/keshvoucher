@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"github.com/grupofixit/keshvoucher/internal/database"
 	"github.com/grupofixit/keshvoucher/internal/depositcode"
 	"github.com/grupofixit/keshvoucher/internal/fees"
+	"github.com/grupofixit/keshvoucher/internal/httputil"
 	"github.com/grupofixit/keshvoucher/internal/providers"
 	"github.com/grupofixit/keshvoucher/internal/topup"
 	"github.com/grupofixit/keshvoucher/internal/ussd"
@@ -36,9 +38,36 @@ import (
 )
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
+	code := httputil.CodeValidation
+	if status == http.StatusUnauthorized {
+		code = httputil.CodeUnauthorized
+	} else if status == http.StatusForbidden {
+		code = httputil.CodeForbidden
+	} else if status == http.StatusNotFound {
+		code = httputil.CodeNotFound
+	} else if status == http.StatusTooManyRequests {
+		code = httputil.CodeRateLimited
+	} else if strings.Contains(strings.ToLower(msg), "saldo insuficiente") {
+		code = httputil.CodeInsufficientFunds
+	} else if strings.Contains(strings.ToLower(msg), "expir") {
+		code = httputil.CodeVoucherExpired
+	}
+	httputil.WriteError(w, status, code, msg)
+}
+
+func writePinCheckError(w http.ResponseWriter, err error) {
+	var pinErr *topup.PinCheckError
+	if errors.As(err, &pinErr) && pinErr != nil {
+		status := http.StatusBadRequest
+		if pinErr.Code == httputil.CodePinInvalid {
+			status = http.StatusUnauthorized
+		} else if pinErr.Code == httputil.CodePinLocked {
+			status = http.StatusTooManyRequests
+		}
+		httputil.WriteError(w, status, pinErr.Code, pinErr.Message)
+		return
+	}
+	writeJSONError(w, http.StatusBadRequest, err.Error())
 }
 
 func main() {
@@ -514,6 +543,57 @@ func main() {
 			// Rotas Protegidas por JWT + RBAC
 			v.Group(func(prot chi.Router) {
 				prot.Use(authMid.UserAuthMiddleware)
+
+				// N-07: My Pocket (Ativos, Usados, Expirados)
+				prot.Get("/pocket", func(w http.ResponseWriter, r *http.Request) {
+					claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+					var phone string
+					_ = db.Pool.QueryRow(r.Context(), "SELECT COALESCE(phone_number, '') FROM users WHERE id = $1", claims.UserID).Scan(&phone)
+					pocket, err := voucherSvc.GetUserPocket(r.Context(), claims.WalletID, phone)
+					if err != nil {
+						writeJSONError(w, http.StatusInternalServerError, err.Error())
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(pocket)
+				})
+
+				prot.Post("/{serial}/mark-used", func(w http.ResponseWriter, r *http.Request) {
+					claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+					serial := chi.URLParam(r, "serial")
+					var phone string
+					_ = db.Pool.QueryRow(r.Context(), "SELECT COALESCE(phone_number, '') FROM users WHERE id = $1", claims.UserID).Scan(&phone)
+					if err := voucherSvc.MarkVoucherUsed(r.Context(), claims.WalletID, phone, serial); err != nil {
+						writeJSONError(w, http.StatusBadRequest, err.Error())
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]string{"status": "REDEEMED", "serial_number": serial})
+				})
+
+				// N-08: Pedido de bloqueio (Hot-Cancel) pelo utilizador via Maker-Checker
+				prot.Post("/{serial}/hot-cancel-request", func(w http.ResponseWriter, r *http.Request) {
+					claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+					serial := chi.URLParam(r, "serial")
+					var body struct {
+						Reason string `json:"reason"`
+					}
+					_ = json.NewDecoder(r.Body).Decode(&body)
+					if strings.TrimSpace(body.Reason) == "" {
+						body.Reason = "Pedido de bloqueio de KeshPin perdido/comprometido pelo utilizador"
+					}
+					payloadBytes, _ := json.Marshal(map[string]string{"serial_number": serial, "requester_user_id": claims.UserID})
+					mcReq, err := topupSvc.CreateMakerCheckerRequest(r.Context(), "USER_HOT_CANCEL", body.Reason, claims.UserID, payloadBytes)
+					if err != nil {
+						writeJSONError(w, http.StatusBadRequest, err.Error())
+						return
+					}
+					topupSvc.CreateNotification(r.Context(), claims.UserID, "Pedido de bloqueio registado", fmt.Sprintf("O pedido de bloqueio para %s foi enviado para análise.", serial), "SECURITY")
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(mcReq)
+				})
+
 				prot.Post("/issue", voucherHandler.IssueHandler)
 				prot.Post("/gift", func(w http.ResponseWriter, r *http.Request) {
 					claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
@@ -529,9 +609,10 @@ func main() {
 						writeJSONError(w, http.StatusBadRequest, "Payload inválido")
 						return
 					}
-					issuerWalletID := req.IssuerWalletID
-					if issuerWalletID == "" {
-						issuerWalletID = claims.WalletID
+					// P0 Fix: Prevenir IDOR — só SUPER_ADMIN pode especificar carteira de outro emissor
+					issuerWalletID := claims.WalletID
+					if claims.Role == "SUPER_ADMIN" && req.IssuerWalletID != "" {
+						issuerWalletID = req.IssuerWalletID
 					}
 					res, err := voucherSvc.IssueGiftVoucher(r.Context(), voucher.GiftVoucherParams{
 						IssuerWalletID: issuerWalletID,
@@ -632,9 +713,10 @@ func main() {
 						writeJSONError(w, http.StatusBadRequest, "Payload inválido")
 						return
 					}
-					issuerWalletID := req.IssuerWalletID
-					if issuerWalletID == "" {
-						issuerWalletID = claims.WalletID
+					// P0 Fix: Prevenir IDOR — só SUPER_ADMIN pode especificar outra carteira emissora
+					issuerWalletID := claims.WalletID
+					if claims.Role == "SUPER_ADMIN" && req.IssuerWalletID != "" {
+						issuerWalletID = req.IssuerWalletID
 					}
 					lockedMerchantWalletID := req.LockedMerchantWalletID
 					if lockedMerchantWalletID == "" && claims.Role == "MERCHANT_ADMIN" {
@@ -676,12 +758,10 @@ func main() {
 					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
 					return
 				}
-				masterWalletID := req.MasterWalletID
-				if masterWalletID == "" {
-					masterWalletID = claims.WalletID
-				}
-				if masterWalletID == "" {
-					_ = db.Pool.QueryRow(r.Context(), "SELECT id FROM wallets WHERE owner_type='AGENT' LIMIT 1").Scan(&masterWalletID)
+				// P0 Fix: Prevenir IDOR — só SUPER_ADMIN pode especificar carteira mestre de outro agente
+				masterWalletID := claims.WalletID
+				if claims.Role == "SUPER_ADMIN" && req.MasterWalletID != "" {
+					masterWalletID = req.MasterWalletID
 				}
 				if masterWalletID == "" {
 					writeJSONError(w, http.StatusBadRequest, "carteira do agente mestre não encontrada")
@@ -899,12 +979,54 @@ func main() {
 				_ = json.NewEncoder(w).Encode(list)
 			})
 
-			// Timeline de rastreamento de uma transação específica
+			// 6 últimos destinatários PESSOAIS (CONSUMER) do histórico (exclui Agentes e Merchants)
+			wal.Get("/recent-recipients", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				if claims.WalletID == "" {
+					writeJSONError(w, http.StatusBadRequest, "carteira não encontrada")
+					return
+				}
+				list, err := topupSvc.GetRecentPersonalRecipients(r.Context(), claims.WalletID, 6)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(list)
+			})
+
+			// Quota mensal de levantamentos gratuitos (N-11)
+			wal.Get("/cashout/quota", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				quota, err := topupSvc.GetMonthlyCashoutQuota(r.Context(), claims.UserID, claims.WalletID)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(quota)
+			})
+
+			// Timeline de rastreamento de uma transação específica (P0 Fix: ownership check)
 			wal.Get("/transactions/{id}/tracking", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
 				txID := chi.URLParam(r, "id")
 				if txID == "" {
 					writeJSONError(w, http.StatusBadRequest, "identificador da transação é obrigatório")
 					return
+				}
+				if claims.Role != "SUPER_ADMIN" && claims.Role != "AUDITOR" {
+					var allowed bool
+					_ = db.Pool.QueryRow(r.Context(), `
+						SELECT EXISTS(
+							SELECT 1 FROM ledger_transactions
+							WHERE id::text = $1 AND (debit_wallet_id::text = $2 OR credit_wallet_id::text = $2)
+						)
+					`, txID, claims.WalletID).Scan(&allowed)
+					if !allowed {
+						httputil.WriteError(w, http.StatusForbidden, httputil.CodeForbidden, "não tem permissão para consultar esta transação")
+						return
+					}
 				}
 				events, err := topupSvc.GetTransactionTracking(r.Context(), txID)
 				if err != nil {
@@ -930,13 +1052,25 @@ func main() {
 				var req struct {
 					Provider    string `json:"provider"`
 					DestPhone   string `json:"dest_phone"`
+					PhoneNumber string `json:"phone_number"`
 					AmountCents int64  `json:"amount_cents"`
+					Pin         string `json:"pin"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
 					return
 				}
-				res, err := topupSvc.WalletCashOut(r.Context(), claims.WalletID, req.Provider, req.DestPhone, req.AmountCents, idempKey)
+				destPhone := strings.TrimSpace(req.DestPhone)
+				if destPhone == "" {
+					destPhone = strings.TrimSpace(req.PhoneNumber)
+				}
+				if req.Pin != "" || req.AmountCents > topup.MandatoryPinThresholdCents {
+					if err := topupSvc.EnforceOperationPinAndLimit(r.Context(), db.Redis, claims.UserID, "NORMAL", req.AmountCents, req.Pin); err != nil {
+						writePinCheckError(w, err)
+						return
+					}
+				}
+				res, err := topupSvc.WalletCashOut(r.Context(), claims.WalletID, req.Provider, destPhone, req.AmountCents, idempKey)
 				if err != nil {
 					topupSvc.CreateNotification(
 						r.Context(),
@@ -972,7 +1106,8 @@ func main() {
 						limit = parsed
 					}
 				}
-				list, unread, err := topupSvc.ListUserNotifications(r.Context(), claims.UserID, limit)
+				category := r.URL.Query().Get("category")
+				list, unread, err := topupSvc.ListUserNotificationsByCategory(r.Context(), claims.UserID, category, limit)
 				if err != nil {
 					writeJSONError(w, http.StatusInternalServerError, "Erro ao listar notificações")
 					return
@@ -1066,9 +1201,9 @@ func main() {
 			})
 		})
 
-		// --- LINKS DE PAGAMENTO RÁPIDO (PAYMENT LINKS) ---
+		// --- LINKS DE PAGAMENTO RÁPIDO (PAYMENT LINKS — TAMBÉM PARA CONSUMER KYC VERIFICADO ATÉ 5.000 MT) ---
 		v1.Route("/payment-links", func(pl chi.Router) {
-			pl.With(authMid.UserAuthMiddleware, auth.RequireRole("MERCHANT_ADMIN", "AGENT_POS", "SUPER_ADMIN")).Post("/", func(w http.ResponseWriter, r *http.Request) {
+			pl.With(authMid.UserAuthMiddleware).Post("/", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
 				if claims.WalletID == "" {
 					writeJSONError(w, http.StatusBadRequest, "carteira do comerciante não encontrada")
@@ -1450,20 +1585,36 @@ func main() {
 					return
 				}
 				var req struct {
-					ReceiverIdentifier string `json:"receiver_identifier"`
-					Purpose            string `json:"purpose"`
-					Channel            string `json:"channel"`
-					AmountCents        int64  `json:"amount_cents"`
+					ReceiverIdentifier  string `json:"receiver_identifier"`
+					RecipientIdentifier string `json:"recipient_identifier"`
+					Purpose             string `json:"purpose"`
+					Channel             string `json:"channel"`
+					AmountCents         int64  `json:"amount_cents"`
+					Pin                 string `json:"pin"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				targetIdent := strings.TrimSpace(req.ReceiverIdentifier)
+				if targetIdent == "" {
+					targetIdent = strings.TrimSpace(req.RecipientIdentifier)
+				}
+				if resolvedIdent, qrErr := topupSvc.ResolveQRTokenIfDynamic(r.Context(), db.Redis, targetIdent); qrErr == nil && resolvedIdent != "" {
+					targetIdent = resolvedIdent
+				} else if qrErr != nil {
+					writeJSONError(w, http.StatusBadRequest, qrErr.Error())
+					return
+				}
+				if err := topupSvc.EnforceOperationPinAndLimit(r.Context(), db.Redis, claims.UserID, "NORMAL", req.AmountCents, req.Pin); err != nil {
+					writePinCheckError(w, err)
 					return
 				}
 				res, err := topupSvc.ExecuteHandshakeTransfer(
 					r.Context(),
 					claims.UserID,
 					claims.WalletID,
-					req.ReceiverIdentifier,
+					targetIdent,
 					req.Purpose,
 					req.Channel,
 					idempKey,
@@ -1545,9 +1696,14 @@ func main() {
 					ReceiverSessionID string `json:"receiver_session_id"`
 					Purpose           string `json:"purpose"`
 					AmountCents       int64  `json:"amount_cents"`
+					Pin               string `json:"pin"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				if err := topupSvc.EnforceOperationPinAndLimit(r.Context(), db.Redis, claims.UserID, "NFC", req.AmountCents, req.Pin); err != nil {
+					writePinCheckError(w, err)
 					return
 				}
 				res, err := topupSvc.SendProximityPayment(r.Context(), claims.UserID, claims.WalletID, req.ReceiverSessionID, req.Purpose, idempKey, req.AmountCents)
@@ -1779,7 +1935,23 @@ func main() {
 				_ = json.NewEncoder(w).Encode(settings)
 			})
 
-			tp.Post("/verify", func(w http.ResponseWriter, r *http.Request) {
+			tp.Put("/limits", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req topup.TxPinLimitsUpdate
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				settings, err := topupSvc.UpdateTxPinLimitsAndPrefs(r.Context(), claims.UserID, req)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(settings)
+			})
+
+			tp.With(authMid.RateLimit("tx_pin_verify", 10, time.Minute)).Post("/verify", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
 				var req struct {
 					PinType string `json:"pin_type"`
@@ -1852,14 +2024,19 @@ func main() {
 				var req struct {
 					Provider         string `json:"provider"`
 					GrossAmountCents int64  `json:"gross_amount_cents"`
+					AmountCents      int64  `json:"amount_cents"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-					http.Error(w, `{"error":"Payload inválido"}`, http.StatusBadRequest)
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
 					return
 				}
-				calc, err := feeSvc.CalculateFee(r.Context(), req.Provider, req.GrossAmountCents)
+				amt := req.GrossAmountCents
+				if amt <= 0 {
+					amt = req.AmountCents
+				}
+				calc, err := feeSvc.CalculateFee(r.Context(), req.Provider, amt)
 				if err != nil {
-					http.Error(w, `{"error":"Erro ao calcular taxa"}`, http.StatusInternalServerError)
+					writeJSONError(w, http.StatusInternalServerError, "Erro ao calcular taxa")
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
@@ -1867,14 +2044,370 @@ func main() {
 			})
 		})
 
+		// --- N-10: QR DINÂMICO 120s ---
+		v1.With(authMid.UserAuthMiddleware).Get("/users/me/payment-qr", func(w http.ResponseWriter, r *http.Request) {
+			claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+			qr, err := topupSvc.GenerateDynamicPaymentQR(r.Context(), db.Redis, claims.UserID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(qr)
+		})
+
+		// --- N-04: CONTACTOS & FAVORITOS ---
+		v1.Route("/contacts", func(ct chi.Router) {
+			ct.Use(authMid.UserAuthMiddleware)
+
+			ct.Get("/", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				list, err := topupSvc.ListContacts(r.Context(), claims.UserID)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(list)
+			})
+
+			ct.Post("/", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					Identifier  string `json:"identifier"`
+					DisplayName string `json:"display_name"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				item, err := topupSvc.AddContact(r.Context(), claims.UserID, req.Identifier, req.DisplayName)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(item)
+			})
+
+			ct.Post("/{id}/favorite", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				item, err := topupSvc.ToggleContactFavorite(r.Context(), claims.UserID, chi.URLParam(r, "id"))
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(item)
+			})
+
+			ct.Delete("/{id}", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				if err := topupSvc.DeleteContact(r.Context(), claims.UserID, chi.URLParam(r, "id")); err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]string{"status": "DELETED"})
+			})
+		})
+
+		// --- N-02: CARTEIRAS DE GRUPO ---
+		v1.Route("/groups", func(gp chi.Router) {
+			gp.Use(authMid.UserAuthMiddleware)
+
+			gp.Get("/", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				list, err := topupSvc.ListUserGroups(r.Context(), claims.UserID)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(list)
+			})
+
+			gp.Post("/", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					Name         string `json:"name"`
+					GroupType    string `json:"group_type"`
+					WithdrawRule string `json:"withdraw_rule"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				grp, err := topupSvc.CreateWalletGroup(r.Context(), claims.UserID, req.Name, req.GroupType, req.WithdrawRule)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(grp)
+			})
+
+			gp.Post("/join", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					InviteCode string `json:"invite_code"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				grp, err := topupSvc.JoinGroupByInvite(r.Context(), claims.UserID, req.InviteCode)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(grp)
+			})
+
+			gp.Get("/{id}", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				grp, err := topupSvc.GetGroupDetail(r.Context(), claims.UserID, chi.URLParam(r, "id"))
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(grp)
+			})
+
+			gp.Post("/{id}/deposit", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					AmountCents int64  `json:"amount_cents"`
+					Purpose     string `json:"purpose"`
+					Pin         string `json:"pin"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				if err := topupSvc.EnforceOperationPinAndLimit(r.Context(), db.Redis, claims.UserID, "NORMAL", req.AmountCents, req.Pin); err != nil {
+					writePinCheckError(w, err)
+					return
+				}
+				res, err := topupSvc.DepositToGroup(r.Context(), claims.UserID, claims.WalletID, chi.URLParam(r, "id"), req.AmountCents, req.Purpose, r.Header.Get("X-Idempotency-Key"))
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(res)
+			})
+
+			gp.Post("/{id}/withdraw", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					AmountCents int64  `json:"amount_cents"`
+					Purpose     string `json:"purpose"`
+					Pin         string `json:"pin"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				if err := topupSvc.EnforceOperationPinAndLimit(r.Context(), db.Redis, claims.UserID, "NORMAL", req.AmountCents, req.Pin); err != nil {
+					writePinCheckError(w, err)
+					return
+				}
+				res, err := topupSvc.WithdrawOrRequestFromGroup(r.Context(), claims.UserID, claims.WalletID, chi.URLParam(r, "id"), req.AmountCents, req.Purpose, r.Header.Get("X-Idempotency-Key"))
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(res)
+			})
+
+			gp.Post("/requests/{reqId}/decide", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					Decision string `json:"decision"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				res, err := topupSvc.DecideGroupWithdrawRequest(r.Context(), claims.UserID, chi.URLParam(r, "reqId"), req.Decision, r.Header.Get("X-Idempotency-Key"))
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(res)
+			})
+		})
+
+		// --- N-03: ESCROW P2P ---
+		v1.Route("/escrows", func(es chi.Router) {
+			es.Use(authMid.UserAuthMiddleware)
+
+			es.Get("/", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				list, err := topupSvc.ListUserEscrows(r.Context(), claims.UserID)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(list)
+			})
+
+			es.Post("/", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					SellerIdentifier string `json:"seller_identifier"`
+					Title            string `json:"title"`
+					Conditions       string `json:"conditions"`
+					AmountCents      int64  `json:"amount_cents"`
+					Pin              string `json:"pin"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				if err := topupSvc.EnforceOperationPinAndLimit(r.Context(), db.Redis, claims.UserID, "NORMAL", req.AmountCents, req.Pin); err != nil {
+					writePinCheckError(w, err)
+					return
+				}
+				order, err := topupSvc.CreateAndFundEscrow(r.Context(), claims.UserID, claims.WalletID, req.SellerIdentifier, req.Title, req.Conditions, req.AmountCents, r.Header.Get("X-Idempotency-Key"))
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(order)
+			})
+
+			es.Post("/{id}/release", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					Pin string `json:"pin"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.Pin != "" {
+					if err := topupSvc.EnforceOperationPinAndLimit(r.Context(), db.Redis, claims.UserID, "NORMAL", 100, req.Pin); err != nil {
+						writePinCheckError(w, err)
+						return
+					}
+				}
+				order, err := topupSvc.ReleaseEscrow(r.Context(), claims.UserID, chi.URLParam(r, "id"), r.Header.Get("X-Idempotency-Key"))
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(order)
+			})
+
+			es.Post("/{id}/dispute", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					Reason string `json:"reason"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				order, err := topupSvc.DisputeEscrow(r.Context(), claims.UserID, chi.URLParam(r, "id"), req.Reason)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(order)
+			})
+
+			es.Post("/{id}/refund", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				order, err := topupSvc.RefundEscrow(r.Context(), claims.UserID, claims.Role == "SUPER_ADMIN", chi.URLParam(r, "id"), r.Header.Get("X-Idempotency-Key"))
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(order)
+			})
+		})
+
+		// --- N-05: PAY BILL EM MODO DEMO (CREDELEC, FIPAG, DSTV, RECARGAS) ---
+		v1.Route("/bills", func(bl chi.Router) {
+			bl.Get("/providers", func(w http.ResponseWriter, r *http.Request) {
+				list, err := topupSvc.ListBillProviders(r.Context())
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(list)
+			})
+
+			bl.Group(func(bp chi.Router) {
+				bp.Use(authMid.UserAuthMiddleware)
+
+				bp.Post("/lookup", func(w http.ResponseWriter, r *http.Request) {
+					var req struct {
+						ProviderCode  string `json:"provider_code"`
+						AccountNumber string `json:"account_number"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+						return
+					}
+					info, err := topupSvc.LookupBillAccountDemo(r.Context(), req.ProviderCode, req.AccountNumber)
+					if err != nil {
+						writeJSONError(w, http.StatusBadRequest, err.Error())
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(info)
+				})
+
+				bp.Post("/pay", func(w http.ResponseWriter, r *http.Request) {
+					claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+					var req struct {
+						ProviderCode  string `json:"provider_code"`
+						AccountNumber string `json:"account_number"`
+						AmountCents   int64  `json:"amount_cents"`
+						Pin           string `json:"pin"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+						return
+					}
+					if err := topupSvc.EnforceOperationPinAndLimit(r.Context(), db.Redis, claims.UserID, "NORMAL", req.AmountCents, req.Pin); err != nil {
+						writePinCheckError(w, err)
+						return
+					}
+					receipt, err := topupSvc.PayBillDemo(r.Context(), claims.UserID, claims.WalletID, req.ProviderCode, req.AccountNumber, req.AmountCents, r.Header.Get("X-Idempotency-Key"))
+					if err != nil {
+						writeJSONError(w, http.StatusBadRequest, err.Error())
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(receipt)
+				})
+			})
+		})
+
 		// --- TERMINAL POS DO AGENTE ---
 		v1.Route("/pos", func(pos chi.Router) {
-			pos.Get("/float", func(w http.ResponseWriter, r *http.Request) {
+			pos.With(authMid.UserAuthMiddleware, auth.RequireRole("AGENT_POS", "SUPER_ADMIN")).Get("/float", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
 				var balance int64
-				_ = db.Pool.QueryRow(r.Context(), "SELECT balance_cents FROM wallets WHERE owner_type='AGENT' LIMIT 1").Scan(&balance)
+				var ownerName string
+				_ = db.Pool.QueryRow(r.Context(), "SELECT balance_cents, owner_name FROM wallets WHERE id = $1", claims.WalletID).Scan(&balance, &ownerName)
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]interface{}{
-					"agent_name":    "Agente Banca Maxixe Central (João Tembe)",
+					"agent_name":    ownerName,
 					"balance_cents": balance,
 					"currency":      "MZN",
 				})
@@ -2115,7 +2648,8 @@ func main() {
 				_ = json.NewEncoder(w).Encode(vasSvc.GetTelecomBundles())
 			})
 
-			vasR.Post("/bundles/purchase", func(w http.ResponseWriter, r *http.Request) {
+			// P0 Fix: Exigir KeshPin obrigatório + Rate Limit
+			vasR.With(authMid.RateLimit("vas_purchase", 15, time.Minute)).Post("/bundles/purchase", func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
 					BundleID      string `json:"bundle_id"`
 					CustomerPhone string `json:"customer_phone"`
@@ -2123,6 +2657,10 @@ func main() {
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				if strings.TrimSpace(req.Pin) == "" {
+					writeJSONError(w, http.StatusBadRequest, "o KeshPin de 16 dígitos é obrigatório para comprar pacote")
 					return
 				}
 
@@ -2236,16 +2774,17 @@ func main() {
 				})
 			})
 
-			arc.Post("/spin", func(w http.ResponseWriter, r *http.Request) {
-				var req struct {
-					UserPhone string `json:"user_phone"`
-				}
-				_ = json.NewDecoder(r.Body).Decode(&req)
-				if req.UserPhone == "" {
-					req.UserPhone = "+258840000000"
+			// P0 Fix: Exigir utilizador autenticado + Rate Limit para impedir dreno de SYSTEM_ESCROW
+			arc.With(authMid.UserAuthMiddleware, authMid.RateLimit("arcade_spin", 10, time.Minute)).Post("/spin", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var userPhone string
+				_ = db.Pool.QueryRow(r.Context(), "SELECT COALESCE(phone_number, '') FROM users WHERE id = $1", claims.UserID).Scan(&userPhone)
+				if userPhone == "" {
+					writeJSONError(w, http.StatusBadRequest, "telefone do utilizador não encontrado")
+					return
 				}
 
-				res, err := vasSvc.PlaySpinAndWin(r.Context(), db.Pool, req.UserPhone)
+				res, err := vasSvc.PlaySpinAndWin(r.Context(), db.Pool, userPhone)
 				if err != nil {
 					http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
 					return
@@ -2259,7 +2798,7 @@ func main() {
 						IssuerWalletID: escrowID,
 						AmountCents:    res.PrizeCents,
 						VoucherType:    "PROMO_REWARD",
-						RecipientPhone: req.UserPhone,
+						RecipientPhone: userPhone,
 					})
 					if err == nil {
 						res.VoucherPin = voucherRes.Pin

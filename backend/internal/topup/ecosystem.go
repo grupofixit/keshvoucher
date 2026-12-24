@@ -50,6 +50,17 @@ type DetailedTransaction struct {
 	CreatedAt         time.Time `json:"created_at"`
 }
 
+// RecentRecipient representa um destinatário pessoal recente (exclusivamente CONSUMER) para Quick Send.
+type RecentRecipient struct {
+	UserID       string    `json:"user_id"`
+	FullName     string    `json:"full_name"`
+	MaskedName   string    `json:"masked_name"`
+	Handle       string    `json:"handle"`
+	KeshIDDigits string    `json:"kesh_id_digits"`
+	PhoneLocal   string    `json:"phone_local"`
+	LastTxAt     time.Time `json:"last_tx_at"`
+}
+
 var allowedAccountTypes = map[string]bool{
 	"PERSONAL":          true,
 	"PRO":               true,
@@ -81,7 +92,14 @@ func (s *TopupService) CreateNotification(ctx context.Context, userID, title, me
 
 // ListUserNotifications devolve as notificações recentes do utilizador e o total de não lidas.
 func (s *TopupService) ListUserNotifications(ctx context.Context, userID string, limit int) ([]NotificationItem, int, error) {
-	if strings.TrimSpace(userID) == "" {
+	return s.ListUserNotificationsByCategory(ctx, userID, "", limit)
+}
+
+// ListUserNotificationsByCategory devolve as notificações do utilizador filtradas por categoria
+// ("", "ALL", "TRANSACTION", "SECURITY", "PROMO") e o total global de não lidas.
+func (s *TopupService) ListUserNotificationsByCategory(ctx context.Context, userID, category string, limit int) ([]NotificationItem, int, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
 		return nil, 0, errors.New("user_id obrigatório")
 	}
 	if limit <= 0 || limit > 100 {
@@ -97,13 +115,81 @@ func (s *TopupService) ListUserNotifications(ctx context.Context, userID string,
 		return nil, 0, fmt.Errorf("erro ao contar notificações não lidas: %w", err)
 	}
 
-	rows, err := s.pool.Query(ctx, `
-		SELECT id, user_id, title, message, category, is_read, created_at
-		FROM notifications
-		WHERE user_id = $1
-		ORDER BY created_at DESC
-		LIMIT $2
-	`, userID, limit)
+	cat := strings.ToUpper(strings.TrimSpace(category))
+	var (
+		query string
+		args  []any
+	)
+	switch cat {
+	case "", "ALL":
+		query = `
+			SELECT id, user_id, title, message, category, is_read, created_at
+			FROM notifications
+			WHERE user_id = $1
+			ORDER BY created_at DESC
+			LIMIT $2
+		`
+		args = []any{userID, limit}
+	case "TRANSACTION":
+		query = `
+			SELECT id, user_id, title, message, category, is_read, created_at
+			FROM notifications
+			WHERE user_id = $1
+			  AND (
+			      UPPER(category) LIKE 'TRANSACTION%'
+			      OR UPPER(category) IN ('CREDIT', 'DEBIT')
+			      OR UPPER(category) LIKE 'CARD%'
+			      OR UPPER(category) LIKE 'HANDSHAKE%'
+			      OR UPPER(category) LIKE 'PROXIMITY%'
+			      OR UPPER(category) LIKE 'GROUP%'
+			      OR UPPER(category) LIKE 'ESCROW%'
+			      OR UPPER(category) LIKE 'BILL%'
+			  )
+			ORDER BY created_at DESC
+			LIMIT $2
+		`
+		args = []any{userID, limit}
+	case "SECURITY":
+		query = `
+			SELECT id, user_id, title, message, category, is_read, created_at
+			FROM notifications
+			WHERE user_id = $1
+			  AND (
+			      UPPER(category) LIKE 'SEC%'
+			      OR UPPER(category) LIKE 'AUTH%'
+			      OR UPPER(category) LIKE 'KYC%'
+			      OR UPPER(category) LIKE 'VERIF%'
+			  )
+			ORDER BY created_at DESC
+			LIMIT $2
+		`
+		args = []any{userID, limit}
+	case "PROMO":
+		query = `
+			SELECT id, user_id, title, message, category, is_read, created_at
+			FROM notifications
+			WHERE user_id = $1
+			  AND (
+			      UPPER(category) LIKE 'PROMO%'
+			      OR UPPER(category) LIKE 'NEWS%'
+			      OR UPPER(category) LIKE 'UPGRADE%'
+			  )
+			ORDER BY created_at DESC
+			LIMIT $2
+		`
+		args = []any{userID, limit}
+	default:
+		query = `
+			SELECT id, user_id, title, message, category, is_read, created_at
+			FROM notifications
+			WHERE user_id = $1 AND UPPER(category) = $2
+			ORDER BY created_at DESC
+			LIMIT $3
+		`
+		args = []any{userID, cat, limit}
+	}
+
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("erro ao listar notificações: %w", err)
 	}
@@ -365,4 +451,104 @@ func (s *TopupService) ListDetailedTransactions(ctx context.Context, walletID st
 		return nil, err
 	}
 	return list, nil
+}
+
+func formatLocalMozPhone(raw string) string {
+	clean := strings.TrimSpace(raw)
+	clean = strings.ReplaceAll(strings.ReplaceAll(clean, " ", ""), "-", "")
+	if strings.HasPrefix(clean, "+258") && len(clean) == 13 {
+		return clean[4:]
+	}
+	if strings.HasPrefix(clean, "258") && len(clean) == 12 {
+		return clean[3:]
+	}
+	return clean
+}
+
+func buildUserHandle(username string, usernameCustomized bool, keshID string) string {
+	u := strings.TrimSpace(username)
+	digits := DigitsOnlyKeshID(keshID)
+	if usernameCustomized && u != "" {
+		return "@" + strings.TrimPrefix(u, "@")
+	}
+	if digits != "" {
+		return "@" + digits
+	}
+	if u != "" && !strings.HasPrefix(u, "+") {
+		return "@" + strings.TrimPrefix(u, "@")
+	}
+	return ""
+}
+
+// GetRecentPersonalRecipients devolve os últimos destinatários pessoais (estritamente CONSUMER)
+// pagos ou transferidos a partir de walletID. NUNCA inclui Agentes, Comerciantes, Grupos ou carteiras de sistema.
+func (s *TopupService) GetRecentPersonalRecipients(ctx context.Context, walletID string, limit int) ([]RecentRecipient, error) {
+	walletID = strings.TrimSpace(walletID)
+	if walletID == "" {
+		return nil, errors.New("wallet_id obrigatório")
+	}
+	if limit <= 0 {
+		limit = 6
+	}
+	if limit > 30 {
+		limit = 30
+	}
+
+	rows, err := s.pool.Query(ctx, `
+		SELECT u.id::TEXT,
+		       u.full_name,
+		       COALESCE(u.username, ''),
+		       COALESCE(u.username_customized, FALSE),
+		       COALESCE(u.kesh_id, ''),
+		       COALESCE(u.phone_number, ''),
+		       MAX(lt.created_at) AS last_tx_at
+		FROM ledger_transactions lt
+		JOIN wallets cw ON cw.id = lt.credit_wallet_id
+		JOIN users u ON u.id = cw.user_id
+		WHERE lt.debit_wallet_id = $1
+		  AND lt.credit_wallet_id <> $1
+		  AND cw.owner_type = 'CONSUMER'
+		  AND u.role = 'CONSUMER'
+		  AND cw.is_active = TRUE
+		  AND u.status = 'ACTIVE'
+		GROUP BY u.id, u.full_name, u.username, u.username_customized, u.kesh_id, u.phone_number
+		ORDER BY last_tx_at DESC
+		LIMIT $2
+	`, walletID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("erro ao listar destinatários pessoais recentes: %w", err)
+	}
+	defer rows.Close()
+
+	recipients := make([]RecentRecipient, 0)
+	for rows.Next() {
+		var (
+			r                  RecentRecipient
+			username           string
+			usernameCustomized bool
+			rawKeshID          string
+			rawPhone           string
+		)
+		if err := rows.Scan(
+			&r.UserID,
+			&r.FullName,
+			&username,
+			&usernameCustomized,
+			&rawKeshID,
+			&rawPhone,
+			&r.LastTxAt,
+		); err != nil {
+			return nil, err
+		}
+		r.FullName = strings.TrimSpace(r.FullName)
+		r.MaskedName = MaskFullName(r.FullName)
+		r.KeshIDDigits = DigitsOnlyKeshID(rawKeshID)
+		r.Handle = buildUserHandle(username, usernameCustomized, rawKeshID)
+		r.PhoneLocal = formatLocalMozPhone(rawPhone)
+		recipients = append(recipients, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return recipients, nil
 }

@@ -67,8 +67,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
         onLogout={onLogout}
       />
 
-      {/* Main Content Area with offset for desktop sidebar */}
-      <div className="flex-1 flex flex-col lg:ml-[272px] min-h-screen transition-all duration-300">
+      {/* Main Content Area with offset for desktop sidebar (260px per Layout v2) */}
+      <div className="flex-1 flex flex-col lg:ml-[260px] min-h-screen transition-all duration-300">
         <DashboardHeader
           onMenuClick={() => setIsSidebarOpen(true)}
           onOpenSearch={() => setIsPaletteOpen(true)}

@@ -12,11 +12,32 @@ export function generateIdempotencyKey(prefix = 'kesh'): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/**
+ * Converte um valor monetário em MT (string ou número) para centavos inteiros positivos
+ * sem multiplicação em vírgula flutuante (Layout.md §12.1).
+ * Retorna null caso o formato seja inválido ou <= 0.
+ */
+export function toCents(input: string | number): number | null {
+  if (input === null || input === undefined) return null;
+  const s = String(input).replace(/\s/g, '').replace(',', '.');
+  const m = s.match(/^(\d{1,9})(?:\.(\d{1,2}))?$/);
+  if (!m) return null;
+  const cents = Number(m[1]) * 100 + Number((m[2] ?? '').padEnd(2, '0'));
+  return Number.isSafeInteger(cents) && cents > 0 ? cents : null;
+}
+
+/**
+ * Formata centavos inteiros para exibição em Meticais (ex.: 150000 -> "1.500,00")
+ * utilizando aritmética inteira pura sem erros de precisão float.
+ */
 export function formatMT(cents: number): string {
-  return (cents / 100).toLocaleString('pt-MZ', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
+  const safe = Math.trunc(Number(cents) || 0);
+  const sign = safe < 0 ? '-' : '';
+  const abs = Math.abs(safe);
+  const whole = Math.floor(abs / 100);
+  const frac = String(abs % 100).padStart(2, '0');
+  const wholeFormatted = String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${sign}${wholeFormatted},${frac}`;
 }
 
 /**

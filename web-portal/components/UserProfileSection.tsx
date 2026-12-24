@@ -6,7 +6,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from './AuthContext';
-import { API_BASE_URL, formatKeshIdDigits, formatMT, formatMozPhoneLocal, formatUserHandle } from '../lib/api';
+import { API_BASE_URL, formatKeshIdDigits, formatMT, formatMozPhoneLocal, formatUserHandle, toCents } from '../lib/api';
+import { apiFetch } from '../lib/http';
 import {
   User,
   Shield,
@@ -80,6 +81,21 @@ interface TxPinSettings {
   has_ussd_pin: boolean;
   nfc_tap_enabled: boolean;
   require_pin_on_tap: boolean;
+  require_pin_normal?: boolean;
+  require_pin_card?: boolean;
+  require_pin_nfc?: boolean;
+  limit_normal_cents?: number;
+  limit_card_cents?: number;
+  limit_nfc_cents?: number;
+}
+
+const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+
+function centsToInputMT(cents?: number | null, fallbackCents = 150000): string {
+  const val = typeof cents === 'number' && cents > 0 ? Math.trunc(cents) : fallbackCents;
+  const whole = Math.floor(val / 100);
+  const frac = val % 100;
+  return frac === 0 ? String(whole) : `${whole},${String(frac).padStart(2, '0')}`;
 }
 
 interface FullProfileData {
@@ -155,13 +171,30 @@ export const UserProfileSection: React.FC = () => {
   const [cardMissingKyc, setCardMissingKyc] = useState<string[]>([]);
   const [isRequestingCard, setIsRequestingCard] = useState(false);
 
-  // PINs Transacionais & Preferências NFC Tap
+  // PINs Transacionais & Preferências NFC Tap + Limites por Operação
   const [txSettings, setTxSettings] = useState<TxPinSettings | null>(null);
   const [activePinType, setActivePinType] = useState<'TX' | 'SEND' | 'CARD'>('TX');
   const [txPinInput, setTxPinInput] = useState('');
   const [txPinConfirm, setTxPinConfirm] = useState('');
   const [isSavingTxPin, setIsSavingTxPin] = useState(false);
   const [isSavingNfc, setIsSavingNfc] = useState(false);
+  const [requirePinNormal, setRequirePinNormal] = useState<boolean>(true);
+  const [requirePinCard, setRequirePinCard] = useState<boolean>(true);
+  const [requirePinNfc, setRequirePinNfc] = useState<boolean>(false);
+  const [limitNormalMT, setLimitNormalMT] = useState<string>('50000');
+  const [limitCardMT, setLimitCardMT] = useState<string>('25000');
+  const [limitNfcMT, setLimitNfcMT] = useState<string>('1500');
+  const [isSavingLimits, setIsSavingLimits] = useState<boolean>(false);
+
+  const syncTxPinFormFromSettings = (data: TxPinSettings) => {
+    setTxSettings(data);
+    setRequirePinNormal(data.require_pin_normal ?? true);
+    setRequirePinCard(data.require_pin_card ?? true);
+    setRequirePinNfc(data.require_pin_nfc ?? data.require_pin_on_tap ?? false);
+    setLimitNormalMT(centsToInputMT(data.limit_normal_cents, 5000000));
+    setLimitCardMT(centsToInputMT(data.limit_card_cents, 2500000));
+    setLimitNfcMT(centsToInputMT(data.limit_nfc_cents, 150000));
+  };
 
   // Tipo de Conta & Verificação KYC (Upgrade)
   const [accountStatus, setAccountStatus] = useState<AccountStatusData | null>(null);
@@ -201,7 +234,7 @@ export const UserProfileSection: React.FC = () => {
           kesh_id: user.kesh_id || 'KSH-ADM-000001',
           full_name: user.full_name || 'Utilizador Kesh',
           email: user.email || 'dev@grupofixit.co.mz',
-          phone_number: user.phone_number || '+258840000000',
+          phone_number: formatMozPhoneLocal(user.phone_number) !== '—' ? formatMozPhoneLocal(user.phone_number) : '840000000',
           role: user.role || 'SUPER_ADMIN',
           status: user.status || 'ACTIVE',
           mfa_enabled: user.mfa_enabled || false,
@@ -237,11 +270,9 @@ export const UserProfileSection: React.FC = () => {
   const fetchTxPinSettings = async () => {
     if (!token) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/security/tx-pin`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        setTxSettings(await res.json());
+      const res = await apiFetch<TxPinSettings>('/api/v1/security/tx-pin', { token });
+      if (res.ok && res.data) {
+        syncTxPinFormFromSettings(res.data);
       }
     } catch {
       // Silencioso em fallback
@@ -488,22 +519,20 @@ export const UserProfileSection: React.FC = () => {
     }
     setIsSavingTxPin(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/security/tx-pin`, {
+      const res = await apiFetch<TxPinSettings>('/api/v1/security/tx-pin', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        token,
         body: JSON.stringify({
           pin_type: activePinType,
           pin: txPinInput,
         }),
       });
-      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Erro ao guardar PIN transacional.');
+        throw new Error(res.error || 'Erro ao guardar PIN transacional.');
       }
-      setTxSettings(data);
+      if (res.data) {
+        syncTxPinFormFromSettings(res.data);
+      }
       setTxPinInput('');
       setTxPinConfirm('');
       const label =
@@ -530,21 +559,21 @@ export const UserProfileSection: React.FC = () => {
     const nextValue = !current;
     setIsSavingNfc(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/security/tx-pin`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          [field]: nextValue,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        throw new Error(data.error || 'Erro ao atualizar preferência NFC.');
+      const bodyPayload: Record<string, boolean> = { [field]: nextValue };
+      if (field === 'require_pin_on_tap') {
+        bodyPayload.require_pin_nfc = nextValue;
       }
-      setTxSettings(data);
+      const res = await apiFetch<TxPinSettings>('/api/v1/security/tx-pin', {
+        method: 'POST',
+        token,
+        body: JSON.stringify(bodyPayload),
+      });
+      if (!res.ok) {
+        throw new Error(res.error || 'Erro ao atualizar preferência NFC.');
+      }
+      if (res.data) {
+        syncTxPinFormFromSettings(res.data);
+      }
       showNotification(
         field === 'nfc_tap_enabled'
           ? `Tap / NFC ${nextValue ? 'ativado' : 'desativado'} com sucesso!`
@@ -558,6 +587,95 @@ export const UserProfileSection: React.FC = () => {
     } finally {
       setIsSavingNfc(false);
     }
+  };
+
+  // Guardar Regras de Exigência de PIN & Limites por Operação (MT -> Centavos via toCents)
+  const persistPinRulesAndLimits = async (
+    overrides?: Partial<{
+      require_pin_normal: boolean;
+      require_pin_card: boolean;
+      require_pin_nfc: boolean;
+    }>,
+    toastLabel?: string
+  ) => {
+    if (!token) return;
+
+    const normalCents = toCents(limitNormalMT);
+    const cardCents = toCents(limitCardMT);
+    const nfcCents = toCents(limitNfcMT);
+
+    if (!normalCents || !cardCents || !nfcCents) {
+      showNotification(
+        'Introduza valores válidos em MT (maiores que zero) para todos os limites.',
+        true
+      );
+      return;
+    }
+
+    const nextNormal = overrides?.require_pin_normal ?? requirePinNormal;
+    const nextCard = overrides?.require_pin_card ?? requirePinCard;
+    const nextNfc = overrides?.require_pin_nfc ?? requirePinNfc;
+
+    setRequirePinNormal(nextNormal);
+    setRequirePinCard(nextCard);
+    setRequirePinNfc(nextNfc);
+    setIsSavingLimits(true);
+
+    const payload = {
+      nfc_tap_enabled: txSettings?.nfc_tap_enabled ?? false,
+      require_pin_on_tap: nextNfc,
+      require_pin_normal: nextNormal,
+      require_pin_card: nextCard,
+      require_pin_nfc: nextNfc,
+      limit_normal_cents: normalCents,
+      limit_card_cents: cardCents,
+      limit_nfc_cents: nfcCents,
+    };
+
+    try {
+      let res = await apiFetch<TxPinSettings>('/api/v1/security/tx-pin/limits', {
+        method: 'PUT',
+        token,
+        body: JSON.stringify(payload),
+      });
+
+      if (!res.ok && (res.status === 404 || res.status === 405)) {
+        res = await apiFetch<TxPinSettings>('/api/v1/security/tx-pin', {
+          method: 'POST',
+          token,
+          body: JSON.stringify(payload),
+        });
+      }
+
+      if (!res.ok) {
+        throw new Error(res.error || 'Erro ao guardar limites e regras de PIN.');
+      }
+
+      const merged: TxPinSettings = {
+        has_tx_pin: txSettings?.has_tx_pin ?? false,
+        has_send_pin: txSettings?.has_send_pin ?? false,
+        has_card_pin: txSettings?.has_card_pin ?? false,
+        has_ussd_pin: txSettings?.has_ussd_pin ?? false,
+        ...txSettings,
+        ...payload,
+        ...(res.data && typeof res.data === 'object' ? res.data : {}),
+      };
+      syncTxPinFormFromSettings(merged);
+      showNotification(toastLabel || 'Limites e regras de PIN de segurança guardados com sucesso!');
+    } catch (err: unknown) {
+      showNotification(
+        err instanceof Error ? err.message : 'Falha ao guardar limites de segurança.',
+        true
+      );
+      await fetchTxPinSettings();
+    } finally {
+      setIsSavingLimits(false);
+    }
+  };
+
+  const handleSavePinLimitsForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await persistPinRulesAndLimits();
   };
 
   const handleCopyKeshId = async () => {
@@ -805,18 +923,20 @@ export const UserProfileSection: React.FC = () => {
               }`}
           >
             <Shield className="w-4 h-4" />
-            Segurança, Senha & USSD PIN
+            Segurança & PIN
           </button>
-          <button
-            onClick={() => setActiveSubTab('personas')}
-            className={`pb-3 px-3 transition flex items-center gap-2 border-b-2 whitespace-nowrap ${activeSubTab === 'personas'
-                ? 'border-amber-400 text-amber-400'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-          >
-            <RefreshCw className="w-4 h-4 text-amber-400" />
-            Dev Persona Switcher (Local)
-          </button>
+          {!IS_PRODUCTION && (
+            <button
+              onClick={() => setActiveSubTab('personas')}
+              className={`pb-3 px-3 transition flex items-center gap-2 border-b-2 whitespace-nowrap ${activeSubTab === 'personas'
+                  ? 'border-amber-400 text-amber-400'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+                }`}
+            >
+              <RefreshCw className="w-4 h-4 text-amber-400" />
+              Dev Persona Switcher (Local)
+            </button>
+          )}
         </div>
       </div>
 
@@ -863,13 +983,16 @@ export const UserProfileSection: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-300 mb-1">Número de Telemóvel (+258...)</label>
+                    <label className="block text-xs font-semibold text-slate-300 mb-1">Número de Telemóvel (9 dígitos)</label>
                     <input
                       type="text"
+                      inputMode="numeric"
+                      maxLength={9}
                       required
+                      placeholder="841234567"
                       value={editPhone}
-                      onChange={(e) => setEditPhone(e.target.value)}
-                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+                      onChange={(e) => setEditPhone(e.target.value.replace(/\D/g, '').slice(0, 9))}
+                      className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm font-mono text-white focus:outline-none focus:border-emerald-500"
                     />
                   </div>
                 </div>
@@ -1352,17 +1475,17 @@ export const UserProfileSection: React.FC = () => {
                 </button>
               </form>
 
-              {/* Toggles NFC Tap */}
-              <div className="space-y-3 bg-slate-800/50 border border-slate-700/70 rounded-2xl p-4 flex flex-col justify-center">
+              {/* Visibilidade NFC & Regras de Exigência de PIN */}
+              <div className="space-y-2.5 bg-slate-800/50 border border-slate-700/70 rounded-2xl p-4 flex flex-col justify-between">
                 <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-900/70 border border-slate-700/60">
                   <div className="flex items-start gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                    <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
                       <Radio className="w-4 h-4" />
                     </div>
                     <div>
                       <p className="text-xs font-bold text-white">Ativar Tap / NFC</p>
                       <p className="text-[11px] text-slate-400">
-                        Torna o seu cartão visível (nome mascarado) para agentes próximos via NFC.
+                        Torna o seu cartão visível (nome mascarado) para pagamentos por aproximação.
                       </p>
                     </div>
                   </div>
@@ -1384,37 +1507,236 @@ export const UserProfileSection: React.FC = () => {
                   </button>
                 </div>
 
+                {/* Toggle 1: require_pin_normal */}
                 <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-900/70 border border-slate-700/60">
                   <div className="flex items-start gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
-                      <Lock className="w-4 h-4" />
+                    <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
+                      <Send className="w-4 h-4" />
                     </div>
                     <div>
-                      <p className="text-xs font-bold text-white">Pedir PIN no Tap</p>
+                      <p className="text-xs font-bold text-white">Exigir PIN — Transações Normais</p>
                       <p className="text-[11px] text-slate-400">
-                        Exige confirmação do PIN de Cartão sempre que aprovar um pagamento por aproximação.
+                        Transferências, Cash-Out e Pagamentos até 1.500,00 MT.
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={Boolean(txSettings?.require_pin_on_tap)}
-                    disabled={isSavingNfc}
-                    onClick={() => handleToggleNfcPref('require_pin_on_tap')}
+                    aria-checked={requirePinNormal}
+                    disabled={isSavingLimits}
+                    onClick={() =>
+                      void persistPinRulesAndLimits(
+                        { require_pin_normal: !requirePinNormal },
+                        `PIN em transações normais ${!requirePinNormal ? 'ativado' : 'dispensado até 1.500,00 MT'}!`
+                      )
+                    }
                     className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ${
-                      txSettings?.require_pin_on_tap ? 'bg-amber-400' : 'bg-slate-600'
+                      requirePinNormal ? 'bg-emerald-500' : 'bg-slate-600'
                     }`}
                   >
                     <span
                       className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 mt-0.5 ${
-                        txSettings?.require_pin_on_tap ? 'translate-x-5' : 'translate-x-0.5'
+                        requirePinNormal ? 'translate-x-5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Toggle 2: require_pin_card */}
+                <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-900/70 border border-slate-700/60">
+                  <div className="flex items-start gap-3">
+                    <div className="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-300 flex items-center justify-center shrink-0">
+                      <CreditCard className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-white">Exigir PIN — Cartão Virtual</p>
+                      <p className="text-[11px] text-slate-400">
+                        Cobranças e pagamentos com Cartão Virtual Kesh.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={requirePinCard}
+                    disabled={isSavingLimits}
+                    onClick={() =>
+                      void persistPinRulesAndLimits(
+                        { require_pin_card: !requirePinCard },
+                        `PIN no Cartão Virtual ${!requirePinCard ? 'ativado' : 'dispensado até 1.500,00 MT'}!`
+                      )
+                    }
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ${
+                      requirePinCard ? 'bg-emerald-500' : 'bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 mt-0.5 ${
+                        requirePinCard ? 'translate-x-5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Toggle 3: require_pin_nfc */}
+                <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-900/70 border border-slate-700/60">
+                  <div className="flex items-start gap-3">
+                    <div className="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+                      <Lock className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-white">Exigir PIN — Aproximação NFC até 1.500,00 MT</p>
+                      <p className="text-[11px] text-slate-400">
+                        Solicita PIN de 4 dígitos mesmo em pagamentos Tap de baixo valor.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={requirePinNfc}
+                    disabled={isSavingLimits}
+                    onClick={() =>
+                      void persistPinRulesAndLimits(
+                        { require_pin_nfc: !requirePinNfc },
+                        `PIN na aproximação NFC ${!requirePinNfc ? 'ativado' : 'dispensado até 1.500,00 MT'}!`
+                      )
+                    }
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ${
+                      requirePinNfc ? 'bg-amber-400' : 'bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 mt-0.5 ${
+                        requirePinNfc ? 'translate-x-5' : 'translate-x-0.5'
                       }`}
                     />
                   </button>
                 </div>
               </div>
             </div>
+
+            {/* Painel de Limites Personalizados por Transação (MT -> Centavos via toCents) */}
+            <form
+              onSubmit={handleSavePinLimitsForm}
+              className="mt-5 pt-5 border-t border-slate-800/90 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-xs sm:text-sm font-extrabold text-white flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                    Limites Personalizados por Transação
+                  </h4>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Defina o valor máximo permitido por operação em cada canal da sua conta.
+                  </p>
+                </div>
+
+                {/* Selo Obrigatório de Segurança Acima de 1.500,00 MT */}
+                <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-400/35 text-amber-200 text-[11px] font-bold">
+                  <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Por segurança, qualquer operação acima de 1.500,00 MT exige sempre PIN de segurança.</span>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+                <div className="p-3.5 rounded-2xl bg-slate-800/60 border border-slate-700/70 space-y-1.5">
+                  <label className="block text-[11px] font-bold text-slate-300">
+                    Limite Transações Normais
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={limitNormalMT}
+                      onChange={(e) => setLimitNormalMT(e.target.value)}
+                      placeholder="50000"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-3 pr-11 py-2 text-sm font-mono font-bold text-white focus:outline-none focus:border-emerald-500"
+                      required
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-extrabold text-emerald-400">
+                      MT
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 font-mono">
+                    {toCents(limitNormalMT)
+                      ? `Ativo: ${formatMT(toCents(limitNormalMT)!)} MT`
+                      : 'Valor inválido'}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-slate-800/60 border border-slate-700/70 space-y-1.5">
+                  <label className="block text-[11px] font-bold text-slate-300">
+                    Limite Cartão Virtual
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={limitCardMT}
+                      onChange={(e) => setLimitCardMT(e.target.value)}
+                      placeholder="25000"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-3 pr-11 py-2 text-sm font-mono font-bold text-white focus:outline-none focus:border-emerald-500"
+                      required
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-extrabold text-emerald-400">
+                      MT
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 font-mono">
+                    {toCents(limitCardMT)
+                      ? `Ativo: ${formatMT(toCents(limitCardMT)!)} MT`
+                      : 'Valor inválido'}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-slate-800/60 border border-slate-700/70 space-y-1.5">
+                  <label className="block text-[11px] font-bold text-slate-300">
+                    Limite NFC / Aproximação
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      inputMode="decimal"
+                      value={limitNfcMT}
+                      onChange={(e) => setLimitNfcMT(e.target.value)}
+                      placeholder="1500"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl pl-3 pr-11 py-2 text-sm font-mono font-bold text-white focus:outline-none focus:border-emerald-500"
+                      required
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-extrabold text-emerald-400">
+                      MT
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-400 font-mono">
+                    {toCents(limitNfcMT)
+                      ? `Ativo: ${formatMT(toCents(limitNfcMT)!)} MT`
+                      : 'Valor inválido'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={
+                    isSavingLimits ||
+                    !toCents(limitNormalMT) ||
+                    !toCents(limitCardMT) ||
+                    !toCents(limitNfcMT)
+                  }
+                  className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-black text-xs transition flex items-center gap-2 shadow-lg shadow-emerald-950/30"
+                >
+                  {isSavingLimits ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Check className="w-4 h-4" />
+                  )}
+                  {isSavingLimits ? 'A guardar limites...' : 'Guardar Limites & Regras de PIN'}
+                </button>
+              </div>
+            </form>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1585,7 +1907,7 @@ export const UserProfileSection: React.FC = () => {
       )}
 
       {/* SUB-ABA 4: DEV PERSONA SWITCHER */}
-      {activeSubTab === 'personas' && (
+      {!IS_PRODUCTION && activeSubTab === 'personas' && (
         <div className="bg-slate-900 border border-amber-500/30 rounded-2xl p-6 sm:p-8 shadow-xl space-y-6">
           <div>
             <div className="flex items-center gap-2 mb-1">
@@ -1685,7 +2007,7 @@ export const UserProfileSection: React.FC = () => {
                   Banca física que vende vouchers ao balcão, queima códigos de depósito e imprime recibos.
                 </p>
                 <div className="text-[10px] text-slate-500 font-mono mt-3">
-                  ID: +258849988776
+                  ID: 849988776
                 </div>
               </div>
               <button
@@ -1718,7 +2040,7 @@ export const UserProfileSection: React.FC = () => {
                   Utilizador final com USSD PIN 1234, carteira de 450 MT e suporte a troco em KeshPin.
                 </p>
                 <div className="text-[10px] text-slate-500 font-mono mt-3">
-                  ID: +258841234567 | PIN: 1234
+                  ID: 841234567 | PIN: 1234
                 </div>
               </div>
               <button

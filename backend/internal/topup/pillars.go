@@ -28,8 +28,92 @@ type CashOutResult struct {
 	VATCents         int64     `json:"vat_cents"`
 	NetPayoutCents   int64     `json:"net_payout_cents"`
 	NewBalanceCents  int64     `json:"new_balance_cents"`
+	FreeQuotaApplied bool      `json:"free_quota_applied"`
 	Status           string    `json:"status"`
 	CreatedAt        time.Time `json:"created_at"`
+}
+
+// CashoutQuotaInfo informa a quota mensal de levantamentos gratuitos do utilizador (N-11).
+type CashoutQuotaInfo struct {
+	MonthlyFreeLimit   int   `json:"monthly_free_limit"`
+	UsedThisMonth      int   `json:"used_this_month"`
+	RemainingFree      int   `json:"remaining_free"`
+	MaxFreeAmountCents int64 `json:"max_free_amount_cents"`
+	KYCVerified        bool  `json:"kyc_verified"`
+}
+
+const (
+	monthlyFreeCashoutLimit      = 2
+	maxFreeCashoutAmountCents    = int64(100000) // 1.000,00 MT
+	maxConsumerPaymentLinkCents  = int64(500000) // 5.000,00 MT
+)
+
+// GetMonthlyCashoutQuota devolve a quota mensal de levantamentos gratuitos para utilizadores com KYC verificado
+// (2 levantamentos grátis por mês civil para valores <= 1.000,00 MT = 100000 centavos).
+func (s *TopupService) GetMonthlyCashoutQuota(ctx context.Context, userID, walletID string) (*CashoutQuotaInfo, error) {
+	userID = strings.TrimSpace(userID)
+	walletID = strings.TrimSpace(walletID)
+	if userID == "" && walletID == "" {
+		return nil, errors.New("user_id ou wallet_id é obrigatório")
+	}
+
+	if walletID == "" {
+		_ = s.pool.QueryRow(ctx, `
+			SELECT id::TEXT FROM wallets WHERE user_id = $1 ORDER BY created_at ASC LIMIT 1
+		`, userID).Scan(&walletID)
+	}
+	if userID == "" && walletID != "" {
+		_ = s.pool.QueryRow(ctx, `
+			SELECT COALESCE(user_id::TEXT, '') FROM wallets WHERE id = $1
+		`, walletID).Scan(&userID)
+	}
+
+	var badge string
+	if userID != "" {
+		err := s.pool.QueryRow(ctx, `
+			SELECT COALESCE(verification_badge, 'NONE')
+			FROM users
+			WHERE id = $1
+		`, userID).Scan(&badge)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("erro ao verificar estado KYC para quota de cash-out: %w", err)
+		}
+	}
+
+	badge = strings.ToUpper(strings.TrimSpace(badge))
+	kycVerified := badge != "" && badge != "NONE"
+
+	limit := 0
+	if kycVerified {
+		limit = monthlyFreeCashoutLimit
+	}
+
+	used := 0
+	if walletID != "" && kycVerified {
+		if err := s.pool.QueryRow(ctx, `
+			SELECT COUNT(*)
+			FROM ledger_transactions
+			WHERE debit_wallet_id = $1
+			  AND tx_type = 'WALLET_CASHOUT'
+			  AND fee_cents = 0
+			  AND created_at >= date_trunc('month', NOW())
+		`, walletID).Scan(&used); err != nil {
+			return nil, fmt.Errorf("erro ao contabilizar levantamentos gratuitos do mês: %w", err)
+		}
+	}
+
+	remaining := limit - used
+	if remaining < 0 {
+		remaining = 0
+	}
+
+	return &CashoutQuotaInfo{
+		MonthlyFreeLimit:   limit,
+		UsedThisMonth:      used,
+		RemainingFree:      remaining,
+		MaxFreeAmountCents: maxFreeCashoutAmountCents,
+		KYCVerified:        kycVerified,
+	}, nil
 }
 
 // PaymentLink representa um link de pagamento rápido reutilizável uma única vez (Payment Link).
@@ -134,12 +218,13 @@ func (s *TopupService) WalletCashOut(ctx context.Context, walletID, provider, de
 
 	// Bloqueio pessimista com NOWAIT na carteira de origem
 	var curBalance int64
+	var walletUserID string
 	err = tx.QueryRow(ctx, `
-		SELECT balance_cents
+		SELECT balance_cents, COALESCE(user_id::TEXT, '')
 		FROM wallets
 		WHERE id = $1
 		FOR UPDATE NOWAIT
-	`, walletID).Scan(&curBalance)
+	`, walletID).Scan(&curBalance, &walletUserID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errors.New("carteira de origem não encontrada")
@@ -148,6 +233,34 @@ func (s *TopupService) WalletCashOut(ctx context.Context, walletID, provider, de
 	}
 	if curBalance < amountCents {
 		return nil, errors.New("saldo insuficiente na carteira para efetuar levantamento")
+	}
+
+	// Quota mensal gratuita (N-11): utilizadores com KYC verificado têm 2 levantamentos grátis/mês até 1.000,00 MT
+	freeQuotaApplied := false
+	if amountCents <= maxFreeCashoutAmountCents && walletUserID != "" {
+		var badge string
+		_ = tx.QueryRow(ctx, `
+			SELECT COALESCE(verification_badge, 'NONE')
+			FROM users
+			WHERE id = $1::UUID
+		`, walletUserID).Scan(&badge)
+		badge = strings.ToUpper(strings.TrimSpace(badge))
+		if badge != "" && badge != "NONE" {
+			var usedThisMonth int
+			if qErr := tx.QueryRow(ctx, `
+				SELECT COUNT(*)
+				FROM ledger_transactions
+				WHERE debit_wallet_id = $1
+				  AND tx_type = 'WALLET_CASHOUT'
+				  AND fee_cents = 0
+				  AND created_at >= date_trunc('month', NOW())
+			`, walletID).Scan(&usedThisMonth); qErr == nil && usedThisMonth < monthlyFreeCashoutLimit {
+				feeCents = 0
+				vatCents = 0
+				netPayoutCents = amountCents
+				freeQuotaApplied = true
+			}
+		}
 	}
 
 	// Bloquear carteira SYSTEM_ESCROW (contrapartida do valor líquido pago externamente)
@@ -235,19 +348,20 @@ func (s *TopupService) WalletCashOut(ctx context.Context, walletID, provider, de
 		VATCents:         vatCents,
 		NetPayoutCents:   netPayoutCents,
 		NewBalanceCents:  newBalance,
+		FreeQuotaApplied: freeQuotaApplied,
 		Status:           "COMPLETED",
 		CreatedAt:        createdAt,
 	}, nil
 }
 
-// CreatePaymentLink cria um link de pagamento rápido para um comerciante ou agente.
+// CreatePaymentLink cria um link de pagamento rápido para comerciante, agente ou consumidor com KYC verificado (até 5.000,00 MT).
 func (s *TopupService) CreatePaymentLink(ctx context.Context, merchantWalletID, title, description string, amountCents int64, expiresHours int) (*PaymentLink, error) {
 	merchantWalletID = strings.TrimSpace(merchantWalletID)
 	title = strings.TrimSpace(title)
 	description = strings.TrimSpace(description)
 
 	if merchantWalletID == "" {
-		return nil, errors.New("carteira do comerciante é obrigatória")
+		return nil, errors.New("carteira de destino é obrigatória")
 	}
 	if title == "" {
 		return nil, errors.New("título do link de pagamento é obrigatório")
@@ -262,9 +376,34 @@ func (s *TopupService) CreatePaymentLink(ctx context.Context, merchantWalletID, 
 		expiresHours = 720
 	}
 
+	var ownerType, badge, role string
+	err := s.pool.QueryRow(ctx, `
+		SELECT w.owner_type,
+		       COALESCE(u.verification_badge, 'NONE'),
+		       COALESCE(u.role, 'CONSUMER')
+		FROM wallets w
+		LEFT JOIN users u ON u.id = w.user_id
+		WHERE w.id = $1 AND w.is_active = TRUE
+	`, merchantWalletID).Scan(&ownerType, &badge, &role)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, errors.New("carteira de destino não encontrada ou inativa")
+		}
+		return nil, fmt.Errorf("erro ao validar carteira do link de pagamento: %w", err)
+	}
+
+	if strings.ToUpper(strings.TrimSpace(ownerType)) == "CONSUMER" {
+		normBadge := strings.ToUpper(strings.TrimSpace(badge))
+		if (normBadge == "" || normBadge == "NONE") && strings.ToUpper(strings.TrimSpace(role)) != "SUPER_ADMIN" {
+			return nil, errors.New("verificação KYC obrigatória para criar links de pagamento em conta pessoal")
+		}
+		if amountCents > maxConsumerPaymentLinkCents {
+			return nil, errors.New("contas pessoais (CONSUMER) podem criar links de pagamento até 5.000,00 MT (500000 centavos)")
+		}
+	}
+
 	expiresAt := time.Now().Add(time.Duration(expiresHours) * time.Hour)
 	var link PaymentLink
-	var err error
 	for attempt := 0; attempt < 5; attempt++ {
 		slug, slugErr := generatePaymentLinkSlug()
 		if slugErr != nil {

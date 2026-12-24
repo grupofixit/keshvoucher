@@ -36,6 +36,7 @@ type HandshakeTransferResult struct {
 	ReceiverRole       string          `json:"receiver_role"`
 	Purpose            string          `json:"purpose"`
 	AmountCents        int64           `json:"amount_cents"`
+	NewBalanceCents    int64           `json:"new_balance_cents"`
 	NewSenderBalance   int64           `json:"new_sender_balance_cents"`
 	NewReceiverBalance int64           `json:"new_receiver_balance_cents"`
 	Status             string          `json:"status"`
@@ -167,6 +168,16 @@ func (s *TopupService) ExecuteHandshakeTransfer(ctx context.Context, payerUserID
 		reason := fmt.Sprintf("saldo insuficiente (%s MT disponível para enviar %s MT)", formatMZN(senderBal), formatMZN(amountCents))
 		s.recordAbortedHandshake(ctx, idempKey, payerWalletID, "", amountCents, purpose, channel, reason, payerUserID)
 		return nil, errors.New(reason)
+	}
+
+	// Se o identificador for um token de QR Dinâmico (KQR-... / KESH_DYN:...), resolve-o automaticamente
+	if resolvedQRIdent, isDynQR, qrErr := s.tryResolveDynamicQRIdentifier(ctx, cleanIdent); isDynQR {
+		if qrErr != nil {
+			reason := qrErr.Error()
+			s.recordAbortedHandshake(ctx, idempKey, payerWalletID, "", amountCents, purpose, channel, reason, payerUserID)
+			return nil, errors.New(reason)
+		}
+		cleanIdent = resolvedQRIdent
 	}
 
 	cleanIdent = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cleanIdent), "@"))
@@ -394,6 +405,7 @@ func (s *TopupService) ExecuteHandshakeTransfer(ctx context.Context, payerUserID
 		ReceiverRole:       receiverRole,
 		Purpose:            purpose,
 		AmountCents:        amountCents,
+		NewBalanceCents:    newSenderBal,
 		NewSenderBalance:   newSenderBal,
 		NewReceiverBalance: newReceiverBal,
 		Status:             "COMMITTED",
@@ -488,7 +500,7 @@ func (s *TopupService) GetTransactionTracking(ctx context.Context, txID string) 
 	}, nil
 }
 
-// StartProximityReceive cancela sessões WAITING antigas do mesmo utilizador e cria uma nova sessão RECEIVE de 2 minutos.
+// StartProximityReceive cancela sessões WAITING antigas do mesmo utilizador e cria uma nova sessão RECEIVE de 3 minutos.
 func (s *TopupService) StartProximityReceive(ctx context.Context, userID, walletID, displayName, role, purpose string, amountCents int64) (*ProximitySession, error) {
 	if strings.TrimSpace(userID) == "" || strings.TrimSpace(walletID) == "" {
 		return nil, errors.New("user_id e wallet_id são obrigatórios")
@@ -513,7 +525,7 @@ func (s *TopupService) StartProximityReceive(ctx context.Context, userID, wallet
 		WHERE user_id = $1 AND status = 'WAITING'
 	`, userID)
 
-	expiresAt := time.Now().UTC().Add(2 * time.Minute)
+	expiresAt := time.Now().UTC().Add(3 * time.Minute)
 	var ps ProximitySession
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
@@ -540,7 +552,7 @@ func (s *TopupService) StartProximityReceive(ctx context.Context, userID, wallet
 		ctx,
 		userID,
 		"Aproximação (Receber) ativa",
-		fmt.Sprintf("A tua sessão %s está visível por 2 minutos para receber pagamentos.", ps.SessionCode),
+		fmt.Sprintf("A tua sessão %s está visível por 3 minutos para receber pagamentos.", ps.SessionCode),
 		"PROXIMITY",
 	)
 

@@ -31,6 +31,15 @@ export interface NotificationItem {
   created_at: string;
 }
 
+export type NotificationFilterCategory = 'ALL' | 'TRANSACTION' | 'SECURITY' | 'PROMO';
+
+const FILTER_PILLS: { id: NotificationFilterCategory; label: string }[] = [
+  { id: 'ALL', label: 'Todas' },
+  { id: 'TRANSACTION', label: 'Transações' },
+  { id: 'SECURITY', label: 'Segurança' },
+  { id: 'PROMO', label: 'Promoções' },
+];
+
 function getRelativeTime(dateStr: string): string {
   if (!dateStr) return 'Agora';
   const date = new Date(dateStr);
@@ -109,7 +118,7 @@ function getCategoryStyle(category?: string) {
     return {
       bg: 'bg-purple-50 text-purple-700 border-purple-200/80',
       icon: Sparkles,
-      label: 'Conta',
+      label: 'Promoção',
     };
   }
   if (cat.includes('ERROR') || cat.includes('FAIL')) {
@@ -130,6 +139,7 @@ export const NotificationBell: React.FC = () => {
   const router = useRouter();
   const { token } = useAuth();
   const [open, setOpen] = useState(false);
+  const [selectedCategory, setSelectedCategory] = useState<NotificationFilterCategory>('ALL');
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -140,13 +150,17 @@ export const NotificationBell: React.FC = () => {
   const normalizeRead = (n: NotificationItem) => Boolean(n.is_read ?? n.read);
 
   const fetchNotifications = useCallback(
-    async (showSpinner = false) => {
+    async (showSpinner = false, categoryOverride?: NotificationFilterCategory) => {
       if (!token) return;
+      const activeCat = categoryOverride ?? selectedCategory;
       if (showSpinner) setLoading(true);
       try {
-        const res = await fetch(`${API_BASE_URL}/api/v1/notifications`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const res = await fetch(
+          `${API_BASE_URL}/api/v1/notifications?category=${encodeURIComponent(activeCat)}`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
         if (!res.ok) return;
         const data = await res.json();
         const list: NotificationItem[] = Array.isArray(data)
@@ -157,13 +171,15 @@ export const NotificationBell: React.FC = () => {
           ? data.items
           : [];
         setItems(list);
-        const computedUnread = list.filter((n) => !normalizeRead(n)).length;
-        setUnreadCount(
-          typeof data?.unread_count === 'number' ? data.unread_count : computedUnread
-        );
+
+        if (typeof data?.unread_count === 'number') {
+          setUnreadCount(data.unread_count);
+        } else if (activeCat === 'ALL') {
+          setUnreadCount(list.filter((n) => !normalizeRead(n)).length);
+        }
 
         // Quando chega uma nova notificação (ex.: Handshake/Crédito recebido), atualiza o saldo imediatamente no recetor
-        if (list.length > 0) {
+        if (activeCat === 'ALL' && list.length > 0) {
           const newest = list[0];
           const prevId = lastTopNotifIdRef.current;
           if (prevId !== null && newest.id !== prevId && !normalizeRead(newest)) {
@@ -177,19 +193,32 @@ export const NotificationBell: React.FC = () => {
         if (showSpinner) setLoading(false);
       }
     },
-    [token]
+    [token, selectedCategory]
   );
 
-  // Polling a cada 8s + atualização imediata após transações
+  // Polling a cada 8s (pausado quando a aba está em segundo plano) + atualização imediata após transações
   useEffect(() => {
-    fetchNotifications(false);
-    const onRefresh = () => fetchNotifications(false);
+    void fetchNotifications(false);
+    const onRefresh = () => {
+      void fetchNotifications(false);
+    };
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void fetchNotifications(false);
+      }
+    };
+
     window.addEventListener('kesh:refresh-notifications', onRefresh);
+    document.addEventListener('visibilitychange', onVisibility);
+
     const timer = setInterval(() => {
-      fetchNotifications(false);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void fetchNotifications(false);
     }, 8000);
+
     return () => {
       window.removeEventListener('kesh:refresh-notifications', onRefresh);
+      document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(timer);
     };
   }, [fetchNotifications]);
@@ -213,6 +242,11 @@ export const NotificationBell: React.FC = () => {
       document.removeEventListener('keydown', handleKey);
     };
   }, [open]);
+
+  const handleCategoryChange = (cat: NotificationFilterCategory) => {
+    setSelectedCategory(cat);
+    void fetchNotifications(true, cat);
+  };
 
   const handleSelectNotification = async (item: NotificationItem) => {
     setOpen(false);
@@ -289,7 +323,7 @@ export const NotificationBell: React.FC = () => {
         headers: { Authorization: `Bearer ${token}` },
       });
     } catch {
-      fetchNotifications(false);
+      void fetchNotifications(false);
     }
   };
 
@@ -319,7 +353,7 @@ export const NotificationBell: React.FC = () => {
         onClick={() => {
           const next = !open;
           setOpen(next);
-          if (next) fetchNotifications(true);
+          if (next) void fetchNotifications(true);
         }}
         className={`relative p-2 rounded-xl border transition-all flex items-center justify-center ${
           open
@@ -339,36 +373,65 @@ export const NotificationBell: React.FC = () => {
 
       {open && (
         <div className="absolute right-0 mt-2.5 w-[340px] sm:w-[390px] bg-white rounded-2xl border border-slate-200/90 shadow-2xl shadow-slate-900/15 overflow-hidden z-50">
-          {/* Header */}
-          <div className="px-4 py-3 border-b border-slate-100 bg-slate-50/80 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
-                Notificações
-              </h3>
-              {unreadCount > 0 && (
-                <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-500 text-white">
-                  {unreadCount} {unreadCount === 1 ? 'nova' : 'novas'}
-                </span>
-              )}
+          {/* Header + Category Filter Pills */}
+          <div className="px-4 pt-3 pb-2.5 border-b border-slate-100 bg-slate-50/80 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                  Notificações
+                </h3>
+                {unreadCount > 0 && (
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-rose-500 text-white">
+                    {unreadCount} {unreadCount === 1 ? 'nova' : 'novas'}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void fetchNotifications(true)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition"
+                  title="Atualizar"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleMarkAllRead}
+                  disabled={markingAll || unreadCount === 0}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/70 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                >
+                  <CheckCheck className="w-3.5 h-3.5" />
+                  Marcar todas
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => fetchNotifications(true)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition"
-                title="Atualizar"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              </button>
-              <button
-                type="button"
-                onClick={handleMarkAllRead}
-                disabled={markingAll || unreadCount === 0}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200/70 disabled:opacity-40 disabled:cursor-not-allowed transition"
-              >
-                <CheckCheck className="w-3.5 h-3.5" />
-                Marcar todas
-              </button>
+
+            {/* Compact Category Filter Pills */}
+            <div
+              role="tablist"
+              aria-label="Filtrar notificações por categoria"
+              className="flex items-center gap-1 overflow-x-auto pb-0.5"
+            >
+              {FILTER_PILLS.map((pill) => {
+                const active = selectedCategory === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleCategoryChange(pill.id)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold whitespace-nowrap border transition ${
+                      active
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 

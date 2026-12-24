@@ -26,10 +26,46 @@ import { PillarsHubSection } from '../components/PillarsHubSection';
 import { USSDSimulator } from '../components/USSDSimulator';
 import { UserProfileSection } from '../components/UserProfileSection';
 import { DocsSection } from '../components/DocsSection';
+import { HomeDashboardSection } from '../components/HomeDashboardSection';
+import { MyPocketSection } from '../components/MyPocketSection';
+import { ContactsSection } from '../components/ContactsSection';
+import { PayBillDemoSection } from '../components/PayBillDemoSection';
+import { GroupsSection } from '../components/GroupsSection';
+import { EscrowP2PSection } from '../components/EscrowP2PSection';
 import { InfoTip } from '../components/InfoTip';
 import { RefreshCw } from 'lucide-react';
 
 const TAB_HELP_MAP: Record<Exclude<TabType, 'docs'>, { sectionId: string; title: string; description: string }> = {
+  home: {
+    sectionId: 'inicio',
+    title: 'Início & Envio Rápido',
+    description: 'Veja o seu saldo, os 6 últimos destinatários pessoais, KeshPins ativos e últimas transações.',
+  },
+  pocket: {
+    sectionId: 'vouchers',
+    title: 'My Pocket (Meus Vouchers)',
+    description: 'Acompanhe os seus KeshPins, Tickets e Cupões ativos, usados ou prestes a expirar.',
+  },
+  contacts: {
+    sectionId: 'pagar',
+    title: 'Contactos & Favoritos',
+    description: 'Guarde contactos por @user, telefone (9 dígitos) ou ID Mãe (6 dígitos) para enviar em 1 toque.',
+  },
+  paybill: {
+    sectionId: 'inicio',
+    title: 'Pagamento de Serviços (Modo Demo)',
+    description: 'Simule compras reais de Credelec EDM, FIPAG, DStv/GOtv/Zap e recargas com token imediato.',
+  },
+  groups: {
+    sectionId: 'pagar',
+    title: 'Carteiras de Grupo (N-02)',
+    description: 'Crie grupos para Família, Amigos ou Trabalho com saldo partilhado e regras de levantamento.',
+  },
+  escrow: {
+    sectionId: 'seguranca',
+    title: 'Escrow P2P Protegido (N-03)',
+    description: 'Retenha fundos em custódia até confirmar a entrega do produto ou serviço.',
+  },
   backoffice: {
     sectionId: 'agentes',
     title: 'Backoffice FixIT & Custódia',
@@ -113,7 +149,7 @@ function PortalContent() {
     setActiveTab('docs');
   };
 
-  // Garantir que a aba inicial seja a mais rápida e compatível com a role do utilizador
+  // Garantir que a aba inicial seja Início (Home) para consumidores, ou o hub operacional da role
   useEffect(() => {
     if (!user) return;
     const role = user.role || 'CONSUMER';
@@ -122,7 +158,7 @@ function PortalContent() {
     } else if (role === 'MERCHANT_ADMIN' && activeTab === 'backoffice') {
       setActiveTab('developer');
     } else if (role === 'CONSUMER' && (activeTab === 'backoffice' || activeTab === 'developer' || activeTab === 'agent')) {
-      setActiveTab('storepay');
+      setActiveTab('home');
     }
   }, [user]);
 
@@ -179,6 +215,32 @@ function PortalContent() {
 
       {/* Dynamic Content Views */}
       <div className="space-y-6">
+        {activeTab === 'home' && (
+          <HomeDashboardSection
+            onNavigate={(tab, presetRecipient) => {
+              if (presetRecipient && typeof window !== 'undefined') {
+                sessionStorage.setItem('kesh_prefill_recipient', presetRecipient);
+              }
+              setActiveTab(tab as TabType);
+            }}
+          />
+        )}
+        {activeTab === 'pocket' && (
+          <MyPocketSection onNavigate={(tab) => setActiveTab(tab as TabType)} />
+        )}
+        {activeTab === 'contacts' && (
+          <ContactsSection
+            onQuickSend={(ident) => {
+              if (typeof window !== 'undefined') {
+                sessionStorage.setItem('kesh_prefill_recipient', ident);
+              }
+              setActiveTab('storepay');
+            }}
+          />
+        )}
+        {activeTab === 'paybill' && <PayBillDemoSection />}
+        {activeTab === 'groups' && <GroupsSection />}
+        {activeTab === 'escrow' && <EscrowP2PSection />}
         {activeTab === 'backoffice' && <BackofficeFixIT />}
         {activeTab === 'developer' && <DeveloperPortal />}
         {activeTab === 'enterprise' && <EnterpriseOpsSection />}

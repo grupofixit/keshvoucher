@@ -6,7 +6,14 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
-import { API_BASE_URL, formatMT, generateIdempotencyKey } from '../lib/api';
+import { PinConfirmModal } from './PinConfirmModal';
+import {
+  API_BASE_URL,
+  formatMT,
+  formatKeshIdDigits,
+  formatMozPhoneLocal,
+  generateIdempotencyKey,
+} from '../lib/api';
 import {
   QrCode,
   Store,
@@ -88,8 +95,54 @@ interface ReceiveSession {
   expires_at?: string;
 }
 
+interface TxPinPolicy {
+  has_tx_pin?: boolean;
+  has_send_pin?: boolean;
+  nfc_tap_enabled?: boolean;
+  require_pin_on_tap?: boolean;
+  require_pin_normal?: boolean;
+  require_pin_nfc?: boolean;
+}
+
+type PendingPinIntent =
+  | {
+      kind: 'CODE';
+      sellerCode: string;
+      recipientLabel: string;
+      amountCents: number;
+      purpose: string;
+      idempKey: string;
+    }
+  | {
+      kind: 'RADAR';
+      receiver: ProximityReceiver;
+      sessionId: string;
+      amountCents: number;
+      purpose: string;
+      idempKey: string;
+    };
+
+function parseMTToCents(raw: string): number {
+  const s = (raw || '').trim();
+  const m = s
+    .replace(/\s/g, '')
+    .replace(',', '.')
+    .match(/^(\d{1,9})(?:\.(\d{1,2}))?$/);
+  return m ? Number(m[1]) * 100 + Number((m[2] ?? '').padEnd(2, '0')) : 0;
+}
+
+function formatCountdownMMSS(totalSec: number): string {
+  const clamped = Math.max(0, Math.floor(totalSec));
+  const mins = String(Math.floor(clamped / 60)).padStart(2, '0');
+  const secs = String(clamped % 60).padStart(2, '0');
+  return `${mins}:${secs}`;
+}
+
 // Matriz SVG leve e nítida (zero dependências externas)
-const MinimalQRCode: React.FC<{ payload: string; sizePx?: number }> = ({ payload, sizePx = 176 }) => {
+const MinimalQRCode: React.FC<{ payload: string; sizePx?: number }> = ({
+  payload,
+  sizePx = 176,
+}) => {
   const size = 21;
   let hash = 2166136261;
   for (let i = 0; i < payload.length; i++) {
@@ -134,7 +187,10 @@ const MinimalQRCode: React.FC<{ payload: string; sizePx?: number }> = ({ payload
 
 export const StorePaymentSection: React.FC = () => {
   const { user, token, balanceCents, refreshProfile } = useAuth();
-  const canSell = user?.role === 'MERCHANT_ADMIN' || user?.role === 'AGENT_POS' || user?.role === 'SUPER_ADMIN';
+  const canSell =
+    user?.role === 'MERCHANT_ADMIN' ||
+    user?.role === 'AGENT_POS' ||
+    user?.role === 'SUPER_ADMIN';
 
   const [mode, setMode] = useState<'pay' | 'myqr' | 'receive' | 'topup'>('pay');
   const [payMethod, setPayMethod] = useState<'code' | 'token' | 'radar'>('code');
@@ -181,8 +237,12 @@ export const StorePaymentSection: React.FC = () => {
     new_sender_balance_cents?: number;
   } | null>(null);
 
-  // --- My QR (Vendedor Informal / Pessoal) + Aproximação (RECEBER) ---
+  // --- My QR Dinâmico 120s + Aproximação (RECEBER) ---
   const [myQrCopied, setMyQrCopied] = useState(false);
+  const [dynamicQrPayload, setDynamicQrPayload] = useState<string>('');
+  const [dynamicQrSecondsLeft, setDynamicQrSecondsLeft] = useState<number>(120);
+  const [dynamicQrLoading, setDynamicQrLoading] = useState<boolean>(false);
+
   const [receiveAmountStr, setReceiveAmountStr] = useState('');
   const [receivePurpose, setReceivePurpose] = useState('');
   const [receiveRadarActive, setReceiveRadarActive] = useState(false);
@@ -212,17 +272,109 @@ export const StorePaymentSection: React.FC = () => {
     new_sender_balance_cents: number;
   } | null>(null);
 
+  // --- Security PIN Policy & Modal ---
+  const [pinPolicy, setPinPolicy] = useState<TxPinPolicy | null>(null);
+  const [pendingPinIntent, setPendingPinIntent] = useState<PendingPinIntent | null>(null);
+
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  // Read sessionStorage prefill from Quick Send (Home / Contacts) or NFC shortcut on mount
   useEffect(() => {
     setNfcSupported(typeof window !== 'undefined' && 'NDEFReader' in window);
+    try {
+      const prefillRecipient = sessionStorage.getItem('kesh_prefill_recipient');
+      if (prefillRecipient && prefillRecipient.trim()) {
+        setMode('pay');
+        setPayMethod('code');
+        setSellerCode(prefillRecipient.trim());
+        setSellerInfo(null);
+        sessionStorage.removeItem('kesh_prefill_recipient');
+      }
+      const prefillMethod = sessionStorage.getItem('kesh_prefill_pay_method');
+      if (prefillMethod === 'radar') {
+        setMode('pay');
+        setPayMethod('radar');
+        setRadarActive(true);
+        sessionStorage.removeItem('kesh_prefill_pay_method');
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
-  // Polling ao vivo para token 6D
+  // Load user's tx-pin policy
+  useEffect(() => {
+    if (!token) return;
+    fetch(`${API_BASE_URL}/api/v1/security/tx-pin`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (res) => {
+        if (res.ok) {
+          setPinPolicy(await res.json());
+        }
+      })
+      .catch(() => {});
+  }, [token]);
+
+  // Dynamic QR 120s fetcher
+  const refreshDynamicQr = useCallback(async () => {
+    if (!token) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    setDynamicQrLoading(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/users/me/payment-qr`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const payload =
+          data.qr_payload || data.payload || data.token || data.qr_token || '';
+        if (payload) {
+          setDynamicQrPayload(String(payload));
+        }
+        let ttl = Number(data.ttl_seconds ?? data.expires_in ?? 120) || 120;
+        if (data.expires_at) {
+          const diffSec = Math.round((new Date(data.expires_at).getTime() - Date.now()) / 1000);
+          if (diffSec > 0 && diffSec <= 600) ttl = diffSec;
+        }
+        setDynamicQrSecondsLeft(ttl);
+      } else {
+        setDynamicQrSecondsLeft(120);
+      }
+    } catch {
+      setDynamicQrSecondsLeft(120);
+    } finally {
+      setDynamicQrLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (mode !== 'myqr' || !token) return;
+    void refreshDynamicQr();
+  }, [mode, token, refreshDynamicQr]);
+
+  // 1-second live MM:SS countdown & auto-refresh every 120s when in 'myqr'
+  useEffect(() => {
+    if (mode !== 'myqr' || !token) return;
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      setDynamicQrSecondsLeft((prev) => {
+        if (prev <= 1) {
+          void refreshDynamicQr();
+          return 120;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [mode, token, refreshDynamicQr]);
+
+  // Polling ao vivo para token 6D (pausado em background)
   useEffect(() => {
     if (!activeToken || activeToken.status !== 'PENDING' || !token) return;
     const timer = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const res = await fetch(`${API_BASE_URL}/api/v1/store-pay/${activeToken.token_code}`, {
           headers: { Authorization: `Bearer ${token}` },
@@ -239,9 +391,10 @@ export const StorePaymentSection: React.FC = () => {
     return () => clearInterval(timer);
   }, [activeToken, token, refreshProfile]);
 
-  // Polling ao vivo para recetores próximos (Pagar -> Aproximar)
+  // Polling ao vivo para recetores próximos (Pagar -> Aproximar, pausado quando document.hidden)
   const loadNearbyReceivers = useCallback(async () => {
     if (!token) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     try {
       setRadarLoading(true);
       const res = await fetch(`${API_BASE_URL}/api/v1/proximity/receivers`, {
@@ -267,20 +420,27 @@ export const StorePaymentSection: React.FC = () => {
 
   useEffect(() => {
     if (!radarActive || payMethod !== 'radar' || mode !== 'pay' || !token) return;
-    loadNearbyReceivers();
-    const timer = setInterval(loadNearbyReceivers, 3000);
+    void loadNearbyReceivers();
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void loadNearbyReceivers();
+    }, 3000);
     return () => clearInterval(timer);
   }, [radarActive, payMethod, mode, token, loadNearbyReceivers]);
 
-  // Polling ao vivo da sessão de receção por aproximação (Meu QR -> Receber)
+  // Polling ao vivo da sessão de receção por aproximação (Meu QR -> Receber, pausado quando document.hidden)
   useEffect(() => {
     const sid = receiveSession?.id || receiveSession?.session_id;
     if (!receiveRadarActive || !sid || receiveSession?.status === 'COMPLETED' || !token) return;
     const timer = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
-        const res = await fetch(`${API_BASE_URL}/api/v1/proximity/sessions/${encodeURIComponent(sid)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const res = await fetch(
+          `${API_BASE_URL}/api/v1/proximity/sessions/${encodeURIComponent(sid)}`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
         if (res.ok) {
           const updated: ReceiveSession = await res.json();
           setReceiveSession(updated);
@@ -313,7 +473,7 @@ export const StorePaymentSection: React.FC = () => {
   }, [canSell, token]);
 
   useEffect(() => {
-    if (mode === 'receive') loadRecent();
+    if (mode === 'receive') void loadRecent();
   }, [mode, loadRecent]);
 
   // Numpad helpers (Cash App style)
@@ -338,9 +498,12 @@ export const StorePaymentSection: React.FC = () => {
     setErrorMsg(null);
     setSellerInfo(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/store-pay/lookup/${encodeURIComponent(clean)}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await fetch(
+        `${API_BASE_URL}/api/v1/store-pay/lookup/${encodeURIComponent(clean)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Loja/vendedor não encontrado.');
       setSellerInfo(data);
@@ -351,45 +514,46 @@ export const StorePaymentSection: React.FC = () => {
     }
   };
 
-  const handlePayBySellerCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMsg(null);
-    setCodeReceipt(null);
-    const amountCents = Math.round((Number(payAmountStr) || 0) * 100);
-    if (!amountCents || amountCents <= 0) {
-      setErrorMsg('Escolha um valor superior a 0 MT.');
-      return;
-    }
-    if (!sellerCode.trim()) {
-      setErrorMsg('Informe o código da loja, agente ou telefone do vendedor.');
-      return;
-    }
-
+  const executePayBySellerCode = async (
+    targetCode: string,
+    amountCents: number,
+    purpose: string,
+    idempKey: string,
+    pinValue?: string
+  ) => {
     setSubmitting(true);
+    setErrorMsg(null);
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/handshake/transfer`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
-          'X-Idempotency-Key': generateIdempotencyKey('hs'),
+          'X-Idempotency-Key': idempKey,
         },
         body: JSON.stringify({
-          seller_code: sellerCode.trim(),
+          receiver_identifier: targetCode,
+          recipient_identifier: targetCode,
+          seller_code: targetCode,
           amount_cents: amountCents,
-          purpose: payPurpose,
+          purpose,
           channel: 'WEB',
+          pin: pinValue || undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erro ao efetuar pagamento.');
 
+      setPendingPinIntent(null);
       setCodeReceipt({
-        recipient_name: data.recipient_name || data.receiver_name || sellerInfo?.name || 'Destinatário Kesh',
-        recipient_role: data.recipient_role || data.receiver_role || sellerInfo?.role || 'CONSUMER',
+        recipient_name:
+          data.recipient_name || data.receiver_name || sellerInfo?.name || 'Destinatário Kesh',
+        recipient_role:
+          data.recipient_role || data.receiver_role || sellerInfo?.role || 'CONSUMER',
         amount_cents: data.amount_cents ?? amountCents,
-        purpose: data.purpose || payPurpose,
-        new_sender_balance_cents: data.new_sender_balance_cents ?? data.sender_balance_cents ?? balanceCents,
+        purpose: data.purpose || purpose,
+        new_sender_balance_cents:
+          data.new_sender_balance_cents ?? data.sender_balance_cents ?? balanceCents,
         fingerprint: data.fingerprint || data.tx_fingerprint || '',
         handshake_verified: true,
       });
@@ -397,9 +561,89 @@ export const StorePaymentSection: React.FC = () => {
       setSellerCode('');
       refreshProfile();
     } catch (err: unknown) {
+      setPendingPinIntent(null);
       setErrorMsg(err instanceof Error ? err.message : 'Falha no pagamento.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handlePayBySellerCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setCodeReceipt(null);
+    const amountCents = parseMTToCents(payAmountStr);
+    if (!amountCents || amountCents <= 0) {
+      setErrorMsg('Escolha um valor superior a 0 MT.');
+      return;
+    }
+    const cleanCode = sellerCode.trim();
+    if (!cleanCode) {
+      setErrorMsg('Informe o código de 6 dígitos, @user ou telefone de 9 dígitos.');
+      return;
+    }
+
+    const idempKey = generateIdempotencyKey('hs');
+    const needsPin = amountCents > 150000 || Boolean(pinPolicy?.require_pin_normal);
+    if (needsPin) {
+      setPendingPinIntent({
+        kind: 'CODE',
+        sellerCode: cleanCode,
+        recipientLabel: sellerInfo?.name ? `${sellerInfo.name} (${cleanCode})` : cleanCode,
+        amountCents,
+        purpose: payPurpose,
+        idempKey,
+      });
+      return;
+    }
+
+    await executePayBySellerCode(cleanCode, amountCents, payPurpose, idempKey);
+  };
+
+  const executeSendProximity = async (
+    receiver: ProximityReceiver,
+    sid: string,
+    amountCents: number,
+    purpose: string,
+    idempKey: string,
+    pinValue?: string
+  ) => {
+    setSendingToSessionId(sid);
+    setErrorMsg(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/send`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Idempotency-Key': idempKey,
+        },
+        body: JSON.stringify({
+          receiver_session_id: sid,
+          amount_cents: amountCents,
+          purpose,
+          pin: pinValue || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao enviar por aproximação.');
+
+      setPendingPinIntent(null);
+      setProximityReceipt({
+        recipient_name: data.recipient_name || data.receiver_name || receiver.display_name,
+        recipient_role: data.recipient_role || receiver.role,
+        amount_cents: data.amount_cents ?? amountCents,
+        purpose: data.purpose || purpose,
+        fingerprint: data.fingerprint || data.tx_fingerprint || '',
+        new_sender_balance_cents: data.new_sender_balance_cents ?? data.sender_balance_cents,
+      });
+      void loadNearbyReceivers();
+      refreshProfile();
+    } catch (err: unknown) {
+      setPendingPinIntent(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Falha no envio por aproximação.');
+    } finally {
+      setSendingToSessionId(null);
     }
   };
 
@@ -408,47 +652,38 @@ export const StorePaymentSection: React.FC = () => {
     if (!sid) return;
     setErrorMsg(null);
     setProximityReceipt(null);
-    const numpadAmountCents = Math.round((Number(payAmountStr) || 0) * 100);
-    const suggested = receiver.expected_amount_cents ?? receiver.suggested_amount_cents ?? receiver.amount_cents ?? 0;
+    const numpadAmountCents = parseMTToCents(payAmountStr);
+    const suggested =
+      receiver.expected_amount_cents ??
+      receiver.suggested_amount_cents ??
+      receiver.amount_cents ??
+      0;
     const amountCents = numpadAmountCents > 0 ? numpadAmountCents : suggested;
     if (!amountCents || amountCents <= 0) {
       setErrorMsg('Escolha um valor superior a 0 MT no teclado antes de enviar.');
       return;
     }
 
-    setSendingToSessionId(sid);
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/send`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'X-Idempotency-Key': generateIdempotencyKey('proxsend'),
-        },
-        body: JSON.stringify({
-          receiver_session_id: sid,
-          amount_cents: amountCents,
-          purpose: payPurpose || receiver.purpose || 'Pagamento por Aproximação',
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erro ao enviar por aproximação.');
+    const purpose = payPurpose || receiver.purpose || 'Pagamento por Aproximação';
+    const idempKey = generateIdempotencyKey('proxsend');
+    const requireNfcPin =
+      typeof pinPolicy?.require_pin_nfc === 'boolean'
+        ? pinPolicy.require_pin_nfc
+        : Boolean(pinPolicy?.require_pin_on_tap);
 
-      setProximityReceipt({
-        recipient_name: data.recipient_name || data.receiver_name || receiver.display_name,
-        recipient_role: data.recipient_role || receiver.role,
-        amount_cents: data.amount_cents ?? amountCents,
-        purpose: data.purpose || payPurpose || receiver.purpose,
-        fingerprint: data.fingerprint || data.tx_fingerprint || '',
-        new_sender_balance_cents: data.new_sender_balance_cents ?? data.sender_balance_cents,
+    if (amountCents > 150000 || requireNfcPin) {
+      setPendingPinIntent({
+        kind: 'RADAR',
+        receiver,
+        sessionId: sid,
+        amountCents,
+        purpose,
+        idempKey,
       });
-      loadNearbyReceivers();
-      refreshProfile();
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha no envio por aproximação.');
-    } finally {
-      setSendingToSessionId(null);
+      return;
     }
+
+    await executeSendProximity(receiver, sid, amountCents, purpose, idempKey);
   };
 
   const handleToggleReceiveRadar = async () => {
@@ -460,9 +695,7 @@ export const StorePaymentSection: React.FC = () => {
     setReceiveLoading(true);
     setReceiveSession(null);
     try {
-      const expectedCents = receiveAmountStr.trim()
-        ? Math.max(0, Math.round((Number(receiveAmountStr) || 0) * 100))
-        : 0;
+      const expectedCents = receiveAmountStr.trim() ? parseMTToCents(receiveAmountStr) : 0;
       const res = await fetch(`${API_BASE_URL}/api/v1/proximity/receive`, {
         method: 'POST',
         headers: {
@@ -471,6 +704,7 @@ export const StorePaymentSection: React.FC = () => {
         },
         body: JSON.stringify({
           expected_amount_cents: expectedCents,
+          amount_cents: expectedCents,
           purpose: receivePurpose.trim() || 'Recebimento por Aproximação',
         }),
       });
@@ -496,18 +730,22 @@ export const StorePaymentSection: React.FC = () => {
     setCancelTokenNotice(null);
     setCancellingToken(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/store-pay/${encodeURIComponent(activeToken.token_code)}/cancel`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'X-Idempotency-Key': generateIdempotencyKey('spcancel'),
-        },
-      });
+      const res = await fetch(
+        `${API_BASE_URL}/api/v1/store-pay/${encodeURIComponent(activeToken.token_code)}/cancel`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-Idempotency-Key': generateIdempotencyKey('spcancel'),
+          },
+        }
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Não foi possível cancelar o token.');
       setActiveToken((prev) => (prev ? { ...prev, status: 'CANCELLED' } : null));
       setCancelTokenNotice(
-        data.message || `Token ${activeToken.formatted_code} cancelado. Saldo devolvido à sua carteira.`
+        data.message ||
+          `Token ${activeToken.formatted_code} cancelado. Saldo devolvido à sua carteira.`
       );
       refreshProfile();
     } catch (err: unknown) {
@@ -521,7 +759,7 @@ export const StorePaymentSection: React.FC = () => {
     e.preventDefault();
     setErrorMsg(null);
     setChangeVoucher(null);
-    const amountCents = Math.round((Number(payAmountStr) || 0) * 100);
+    const amountCents = parseMTToCents(payAmountStr);
     if (!amountCents || amountCents <= 0) {
       setErrorMsg('Escolha um valor válido em MT.');
       return;
@@ -592,7 +830,7 @@ export const StorePaymentSection: React.FC = () => {
     e.preventDefault();
     setErrorMsg(null);
     setTopupReceipt(null);
-    const amountCents = Math.round(Number(topupAmountMT) * 100);
+    const amountCents = parseMTToCents(topupAmountMT);
     if (!amountCents || amountCents <= 0) {
       setErrorMsg('Introduza um montante válido em MT.');
       return;
@@ -624,8 +862,15 @@ export const StorePaymentSection: React.FC = () => {
     }
   };
 
-  const sellerDisplayCode = user?.kesh_id || user?.phone_number || user?.username || 'KESH';
-  const myQrPayload = `KESH_SELLER:${sellerDisplayCode}`;
+  const keshIdClean = formatKeshIdDigits(user?.kesh_id);
+  const phoneClean = formatMozPhoneLocal(user?.phone_number);
+  const sellerDisplayCode =
+    keshIdClean !== '—'
+      ? keshIdClean
+      : phoneClean !== '—'
+      ? phoneClean
+      : user?.username || '000000';
+  const myQrPayload = dynamicQrPayload || `KESH_SELLER:${sellerDisplayCode}`;
 
   const copyText = async (txt: string, type: 'token' | 'myqr') => {
     await navigator.clipboard.writeText(txt);
@@ -639,7 +884,7 @@ export const StorePaymentSection: React.FC = () => {
   };
 
   const whatsappReceiveLink = `https://wa.me/?text=${encodeURIComponent(
-    `Pague-me de forma rápida e sem complicação usando KeshVoucher!\nCódigo: ${sellerDisplayCode}\nNome: ${user?.full_name || user?.username || 'Vendedor Kesh'}`
+    `Pague-me de forma rápida e sem complicação usando KeshVoucher!\nID Mãe: ${sellerDisplayCode}\nNome: ${user?.full_name || user?.username || 'Vendedor Kesh'}`
   )}`;
 
   const roleLabel = (r: string) => {
@@ -665,8 +910,12 @@ export const StorePaymentSection: React.FC = () => {
           </div>
         </div>
         <div className="text-left sm:text-right bg-black/20 rounded-2xl px-4 py-2.5 border border-white/10">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200 block">Saldo Disponível</span>
-          <span className="text-2xl font-black text-white">{formatMT(balanceCents)} <span className="text-amber-300 text-sm">MT</span></span>
+          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200 block">
+            Saldo Disponível
+          </span>
+          <span className="text-2xl font-black text-white tabular-nums">
+            {formatMT(balanceCents)} <span className="text-amber-300 text-sm">MT</span>
+          </span>
         </div>
       </div>
 
@@ -676,9 +925,14 @@ export const StorePaymentSection: React.FC = () => {
         <div className="flex overflow-x-auto border-b border-slate-100 bg-slate-50/70">
           <button
             type="button"
-            onClick={() => { setMode('pay'); setErrorMsg(null); }}
+            onClick={() => {
+              setMode('pay');
+              setErrorMsg(null);
+            }}
             className={`flex-1 min-w-[130px] flex items-center justify-center gap-2 py-3.5 px-3 text-xs sm:text-sm font-bold transition ${
-              mode === 'pay' ? 'bg-white text-emerald-700 border-b-2 border-emerald-600' : 'text-slate-500 hover:text-slate-800'
+              mode === 'pay'
+                ? 'bg-white text-emerald-700 border-b-2 border-emerald-600'
+                : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             <Send className="w-4 h-4" />
@@ -687,9 +941,14 @@ export const StorePaymentSection: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => { setMode('myqr'); setErrorMsg(null); }}
+            onClick={() => {
+              setMode('myqr');
+              setErrorMsg(null);
+            }}
             className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 px-3 text-xs sm:text-sm font-bold transition ${
-              mode === 'myqr' ? 'bg-white text-emerald-700 border-b-2 border-emerald-600' : 'text-slate-500 hover:text-slate-800'
+              mode === 'myqr'
+                ? 'bg-white text-emerald-700 border-b-2 border-emerald-600'
+                : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             <QrCode className="w-4 h-4" />
@@ -700,9 +959,14 @@ export const StorePaymentSection: React.FC = () => {
             <>
               <button
                 type="button"
-                onClick={() => { setMode('receive'); setErrorMsg(null); }}
+                onClick={() => {
+                  setMode('receive');
+                  setErrorMsg(null);
+                }}
                 className={`flex-1 min-w-[135px] flex items-center justify-center gap-2 py-3.5 px-3 text-xs sm:text-sm font-bold transition ${
-                  mode === 'receive' ? 'bg-white text-emerald-700 border-b-2 border-emerald-600' : 'text-slate-500 hover:text-slate-800'
+                  mode === 'receive'
+                    ? 'bg-white text-emerald-700 border-b-2 border-emerald-600'
+                    : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <Store className="w-4 h-4" />
@@ -711,9 +975,14 @@ export const StorePaymentSection: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => { setMode('topup'); setErrorMsg(null); }}
+                onClick={() => {
+                  setMode('topup');
+                  setErrorMsg(null);
+                }}
                 className={`flex-1 min-w-[135px] flex items-center justify-center gap-2 py-3.5 px-3 text-xs sm:text-sm font-bold transition ${
-                  mode === 'topup' ? 'bg-white text-slate-900 border-b-2 border-amber-500' : 'text-slate-500 hover:text-slate-800'
+                  mode === 'topup'
+                    ? 'bg-white text-slate-900 border-b-2 border-amber-500'
+                    : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <Users className="w-4 h-4" />
@@ -737,8 +1006,10 @@ export const StorePaymentSection: React.FC = () => {
               {/* Left: Cash App Numpad */}
               <div className="bg-slate-50/70 rounded-3xl p-5 border border-slate-200/70 space-y-4">
                 <div className="text-center py-3">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">Montante a Enviar</span>
-                  <div className="text-5xl font-black text-slate-900 tracking-tight mt-1">
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                    Montante a Enviar
+                  </span>
+                  <div className="text-5xl font-black text-slate-900 tracking-tight tabular-nums mt-1">
                     {Number(payAmountStr || '0').toLocaleString('pt-MZ')}
                     <span className="text-2xl text-emerald-600 ml-2">MT</span>
                   </div>
@@ -751,7 +1022,7 @@ export const StorePaymentSection: React.FC = () => {
                       key={v}
                       type="button"
                       onClick={() => addQuickAmount(v)}
-                      className="px-3 py-1 rounded-full bg-white hover:bg-emerald-600 hover:text-white text-emerald-700 border border-emerald-200 text-xs font-bold transition active:scale-95"
+                      className="px-3 py-1 rounded-full bg-white hover:bg-emerald-600 hover:text-white text-emerald-700 border border-emerald-200 text-xs font-bold tabular-nums transition active:scale-95"
                     >
                       +{v}
                     </button>
@@ -768,23 +1039,42 @@ export const StorePaymentSection: React.FC = () => {
                 {/* Clean Numpad */}
                 <div className="grid grid-cols-3 gap-2 pt-1">
                   {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
-                    <button key={d} type="button" onClick={() => appendDigit(d)} className="kesh-numpad-btn">
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => appendDigit(d)}
+                      className="kesh-numpad-btn tabular-nums"
+                    >
                       {d}
                     </button>
                   ))}
-                  <button type="button" onClick={() => appendDigit('00')} className="kesh-numpad-btn text-sm">
+                  <button
+                    type="button"
+                    onClick={() => appendDigit('00')}
+                    className="kesh-numpad-btn text-sm tabular-nums"
+                  >
                     00
                   </button>
-                  <button type="button" onClick={() => appendDigit('0')} className="kesh-numpad-btn">
+                  <button
+                    type="button"
+                    onClick={() => appendDigit('0')}
+                    className="kesh-numpad-btn tabular-nums"
+                  >
                     0
                   </button>
-                  <button type="button" onClick={backspaceDigit} className="kesh-numpad-btn flex items-center justify-center">
+                  <button
+                    type="button"
+                    onClick={backspaceDigit}
+                    className="kesh-numpad-btn flex items-center justify-center"
+                  >
                     <Delete className="w-5 h-5 text-slate-600" />
                   </button>
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Finalidade (aparece no histórico)</label>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Finalidade (aparece no histórico)
+                  </label>
                   <input
                     type="text"
                     value={payPurpose}
@@ -800,27 +1090,44 @@ export const StorePaymentSection: React.FC = () => {
                 <div className="grid grid-cols-3 gap-2 bg-slate-100 p-1.5 rounded-2xl">
                   <button
                     type="button"
-                    onClick={() => { setPayMethod('code'); setErrorMsg(null); setRadarActive(false); }}
+                    onClick={() => {
+                      setPayMethod('code');
+                      setErrorMsg(null);
+                      setRadarActive(false);
+                    }}
                     className={`py-2 px-2 rounded-xl text-[11px] font-bold transition ${
-                      payMethod === 'code' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'
+                      payMethod === 'code'
+                        ? 'bg-white text-emerald-700 shadow-sm'
+                        : 'text-slate-500'
                     }`}
                   >
                     Código / @user
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setPayMethod('token'); setErrorMsg(null); setRadarActive(false); }}
+                    onClick={() => {
+                      setPayMethod('token');
+                      setErrorMsg(null);
+                      setRadarActive(false);
+                    }}
                     className={`py-2 px-2 rounded-xl text-[11px] font-bold transition ${
-                      payMethod === 'token' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'
+                      payMethod === 'token'
+                        ? 'bg-white text-emerald-700 shadow-sm'
+                        : 'text-slate-500'
                     }`}
                   >
                     QR / Token 6D
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setPayMethod('radar'); setErrorMsg(null); }}
+                    onClick={() => {
+                      setPayMethod('radar');
+                      setErrorMsg(null);
+                    }}
                     className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition ${
-                      payMethod === 'radar' ? 'bg-white text-emerald-700 shadow-sm' : 'text-slate-500'
+                      payMethod === 'radar'
+                        ? 'bg-white text-emerald-700 shadow-sm'
+                        : 'text-slate-500'
                     }`}
                   >
                     <Wifi className="w-3.5 h-3.5" /> NFC / Aproximar
@@ -833,7 +1140,7 @@ export const StorePaymentSection: React.FC = () => {
                     {codeReceipt && (
                       <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-400 animate-kesh-pop space-y-2">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <p className="text-sm font-black text-emerald-900 flex items-center gap-2">
+                          <p className="text-sm font-black text-emerald-900 flex items-center gap-2 tabular-nums">
                             <CheckCircle2 className="w-5 h-5 text-emerald-600" />
                             Pago na hora! {formatMT(codeReceipt.amount_cents)} MT
                           </p>
@@ -843,10 +1150,12 @@ export const StorePaymentSection: React.FC = () => {
                           </span>
                         </div>
                         <p className="text-xs text-emerald-800">
-                          Enviado para <strong>{codeReceipt.recipient_name}</strong> ({roleLabel(codeReceipt.recipient_role)})
+                          Enviado para <strong>{codeReceipt.recipient_name}</strong> (
+                          {roleLabel(codeReceipt.recipient_role)})
                         </p>
-                        <p className="text-[11px] text-emerald-700">
-                          Finalidade: {codeReceipt.purpose} • Saldo restante: <strong>{formatMT(codeReceipt.new_sender_balance_cents)} MT</strong>
+                        <p className="text-[11px] text-emerald-700 tabular-nums">
+                          Finalidade: {codeReceipt.purpose} • Saldo restante:{' '}
+                          <strong>{formatMT(codeReceipt.new_sender_balance_cents)} MT</strong>
                         </p>
                         {codeReceipt.fingerprint && (
                           <div className="pt-1">
@@ -860,15 +1169,18 @@ export const StorePaymentSection: React.FC = () => {
 
                     <div>
                       <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                        Código da Loja, Agente, Username ou Telefone
+                        ID Mãe (6 dígitos), @username ou Telefone (9 dígitos)
                       </label>
                       <div className="flex gap-2">
                         <input
                           type="text"
                           value={sellerCode}
-                          onChange={(e) => { setSellerCode(e.target.value); setSellerInfo(null); }}
-                          placeholder="Ex: KSH-CUST-881920 ou 841234567"
-                          className="flex-1 px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          onChange={(e) => {
+                            setSellerCode(e.target.value);
+                            setSellerInfo(null);
+                          }}
+                          placeholder="Ex: 881920, @carlos ou 841234567"
+                          className="flex-1 px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           required
                         />
                         <button
@@ -893,8 +1205,11 @@ export const StorePaymentSection: React.FC = () => {
                             {sellerInfo.name}
                             <BadgeCheck className="w-4 h-4 text-emerald-600 flex-shrink-0" />
                           </p>
-                          <p className="text-[11px] text-emerald-700 font-semibold">
-                            {roleLabel(sellerInfo.role)} • {sellerInfo.kesh_id || sellerInfo.phone_mask}
+                          <p className="text-[11px] text-emerald-700 font-semibold tabular-nums">
+                            {roleLabel(sellerInfo.role)} •{' '}
+                            {formatKeshIdDigits(sellerInfo.kesh_id) !== '—'
+                              ? `ID ${formatKeshIdDigits(sellerInfo.kesh_id)}`
+                              : sellerInfo.phone_mask}
                           </p>
                         </div>
                       </div>
@@ -903,9 +1218,11 @@ export const StorePaymentSection: React.FC = () => {
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-sm font-black shadow-lg shadow-emerald-600/25 disabled:opacity-50 transition"
+                      className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-sm font-black tabular-nums shadow-lg shadow-emerald-600/25 disabled:opacity-50 transition"
                     >
-                      {submitting ? 'A processar...' : `Pagar ${Number(payAmountStr || '0').toLocaleString('pt-MZ')} MT Agora`}
+                      {submitting
+                        ? 'A processar...'
+                        : `Pagar ${Number(payAmountStr || '0').toLocaleString('pt-MZ')} MT`}
                     </button>
                   </form>
                 )}
@@ -918,7 +1235,9 @@ export const StorePaymentSection: React.FC = () => {
                         type="button"
                         onClick={() => setSourceType('WALLET')}
                         className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-                          sourceType === 'WALLET' ? 'bg-emerald-50 border-emerald-400 text-emerald-700' : 'border-slate-200 text-slate-500'
+                          sourceType === 'WALLET'
+                            ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
+                            : 'border-slate-200 text-slate-500'
                         }`}
                       >
                         <Wallet className="w-3.5 h-3.5" /> Carteira Kesh
@@ -927,7 +1246,9 @@ export const StorePaymentSection: React.FC = () => {
                         type="button"
                         onClick={() => setSourceType('VOUCHER')}
                         className={`flex-1 py-2.5 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
-                          sourceType === 'VOUCHER' ? 'bg-amber-50 border-amber-400 text-amber-800' : 'border-slate-200 text-slate-500'
+                          sourceType === 'VOUCHER'
+                            ? 'bg-amber-50 border-amber-400 text-amber-800'
+                            : 'border-slate-200 text-slate-500'
                         }`}
                       >
                         <Ticket className="w-3.5 h-3.5" /> KeshPin (c/ Troco)
@@ -939,8 +1260,8 @@ export const StorePaymentSection: React.FC = () => {
                         type="text"
                         value={voucherPin}
                         onChange={(e) => setVoucherPin(e.target.value)}
-                        placeholder="PIN de 16 dígitos (XXXX-XXXX-XXXX-XXXX)"
-                        className="w-full px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm tracking-wider"
+                        placeholder="KeshPin de 16 dígitos (XXXX-XXXX-XXXX-XXXX)"
+                        className="w-full px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm tracking-wider tabular-nums"
                         required
                       />
                     )}
@@ -950,7 +1271,7 @@ export const StorePaymentSection: React.FC = () => {
                       disabled={submitting}
                       className="w-full py-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-sm font-black shadow-lg disabled:opacity-50 transition"
                     >
-                      {submitting ? 'A gerar QR/Token...' : 'Gerar QR & Token de 6 Dígitos'}
+                      {submitting ? 'A gerar QR/Token...' : 'Gerar QR & Token 6D'}
                     </button>
                   </form>
                 )}
@@ -958,26 +1279,35 @@ export const StorePaymentSection: React.FC = () => {
                 {payMethod === 'token' && activeToken && (
                   <div className="bg-slate-950 text-white rounded-3xl p-6 text-center shadow-2xl space-y-4 animate-kesh-pop">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-bold uppercase tracking-wider text-emerald-400">KeshPay • Loja</span>
+                      <span className="font-bold uppercase tracking-wider text-emerald-400">
+                        KeshPay • Loja
+                      </span>
                       {activeToken.status === 'CONSUMED' ? (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold">PAGO</span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold">
+                          PAGO
+                        </span>
                       ) : activeToken.status === 'CANCELLED' ? (
-                        <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-bold">CANCELADO</span>
+                        <span className="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-bold">
+                          CANCELADO
+                        </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold flex items-center gap-1">
                           <Clock className="w-3 h-3" /> Aguardando loja
                         </span>
                       )}
                     </div>
-                    <div className="text-3xl font-black">
-                      {formatMT(activeToken.amount_cents)} <span className="text-emerald-400 text-lg">MT</span>
+                    <div className="text-3xl font-black tabular-nums">
+                      {formatMT(activeToken.amount_cents)}{' '}
+                      <span className="text-emerald-400 text-lg">MT</span>
                     </div>
                     <p className="text-xs text-slate-300">{activeToken.purpose}</p>
                     <div className="flex justify-center">
                       {activeToken.status === 'CONSUMED' ? (
                         <div className="w-44 h-44 rounded-2xl bg-emerald-500/15 border-2 border-emerald-400 flex flex-col items-center justify-center gap-2 animate-kesh-pop">
                           <CheckCircle2 className="w-16 h-16 text-emerald-400" />
-                          <span className="text-sm font-black text-emerald-300">Pagamento Confirmado!</span>
+                          <span className="text-sm font-black text-emerald-300">
+                            Pagamento Confirmado!
+                          </span>
                         </div>
                       ) : activeToken.status === 'CANCELLED' ? (
                         <div className="w-44 h-44 rounded-2xl bg-rose-500/15 border-2 border-rose-400 flex flex-col items-center justify-center gap-2 animate-kesh-pop">
@@ -996,18 +1326,33 @@ export const StorePaymentSection: React.FC = () => {
                     )}
                     <div className="bg-white/10 rounded-2xl px-4 py-3 flex items-center justify-between">
                       <div className="text-left">
-                        <span className="text-[10px] uppercase text-slate-400 block">Token 6 Dígitos</span>
-                        <span className="text-2xl font-mono font-black tracking-widest">{activeToken.formatted_code}</span>
+                        <span className="text-[10px] uppercase text-slate-400 block">
+                          Token 6 Dígitos
+                        </span>
+                        <span className="text-2xl font-mono font-black tracking-widest tabular-nums">
+                          {activeToken.formatted_code}
+                        </span>
                       </div>
-                      <button onClick={() => copyText(activeToken.token_code, 'token')} className="p-2 rounded-xl bg-white/10 hover:bg-white/20">
-                        {copiedCode ? <Check className="w-4 h-4 text-emerald-300" /> : <Copy className="w-4 h-4" />}
+                      <button
+                        onClick={() => copyText(activeToken.token_code, 'token')}
+                        className="p-2 rounded-xl bg-white/10 hover:bg-white/20"
+                      >
+                        {copiedCode ? (
+                          <Check className="w-4 h-4 text-emerald-300" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
                       </button>
                     </div>
                     {changeVoucher && (
-                      <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3 text-left text-[11px]">
+                      <div className="bg-emerald-500/10 border border-emerald-500/30 rounded-xl p-3 text-left text-[11px] tabular-nums">
                         <span className="font-bold text-emerald-300 block">KeshPin de Troco:</span>
-                        <span className="font-mono font-bold text-white">{changeVoucher.pin || changeVoucher.serial_number}</span>
-                        <span className="block text-slate-300">Valor: {formatMT(changeVoucher.amount_cents)} MT</span>
+                        <span className="font-mono font-bold text-white">
+                          {changeVoucher.pin || changeVoucher.serial_number}
+                        </span>
+                        <span className="block text-slate-300">
+                          Valor: {formatMT(changeVoucher.amount_cents)} MT
+                        </span>
                       </div>
                     )}
                     <div className="space-y-2">
@@ -1023,7 +1368,11 @@ export const StorePaymentSection: React.FC = () => {
                         </button>
                       )}
                       <button
-                        onClick={() => { setActiveToken(null); setChangeVoucher(null); setCancelTokenNotice(null); }}
+                        onClick={() => {
+                          setActiveToken(null);
+                          setChangeVoucher(null);
+                          setCancelTokenNotice(null);
+                        }}
                         className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold"
                       >
                         Novo Pagamento
@@ -1038,7 +1387,7 @@ export const StorePaymentSection: React.FC = () => {
                     {proximityReceipt && (
                       <div className="p-4 rounded-2xl bg-emerald-500/15 border-2 border-emerald-400 text-left animate-kesh-pop space-y-1.5">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <p className="text-sm font-black text-emerald-300 flex items-center gap-1.5">
+                          <p className="text-sm font-black text-emerald-300 flex items-center gap-1.5 tabular-nums">
                             <CheckCircle2 className="w-5 h-5 text-emerald-400" />
                             Enviado! {formatMT(proximityReceipt.amount_cents)} MT
                           </p>
@@ -1049,11 +1398,14 @@ export const StorePaymentSection: React.FC = () => {
                         </div>
                         <p className="text-xs text-emerald-100">
                           Pago a <strong>{proximityReceipt.recipient_name}</strong>
-                          {proximityReceipt.recipient_role ? ` (${roleLabel(proximityReceipt.recipient_role)})` : ''}
+                          {proximityReceipt.recipient_role
+                            ? ` (${roleLabel(proximityReceipt.recipient_role)})`
+                            : ''}
                         </p>
                         {typeof proximityReceipt.new_sender_balance_cents === 'number' && (
-                          <p className="text-[11px] text-emerald-200/90">
-                            Novo saldo: <strong>{formatMT(proximityReceipt.new_sender_balance_cents)} MT</strong>
+                          <p className="text-[11px] text-emerald-200/90 tabular-nums">
+                            Novo saldo:{' '}
+                            <strong>{formatMT(proximityReceipt.new_sender_balance_cents)} MT</strong>
                           </p>
                         )}
                         {proximityReceipt.fingerprint && (
@@ -1085,17 +1437,21 @@ export const StorePaymentSection: React.FC = () => {
                         }`}
                       >
                         <Wifi className="w-8 h-8 mb-0.5" />
-                        <span className="text-[10px] font-black uppercase">{radarActive ? 'Ativo' : 'Ativar'}</span>
+                        <span className="text-[10px] font-black uppercase">
+                          {radarActive ? 'Ativo' : 'Ativar'}
+                        </span>
                       </button>
                     </div>
                     <div>
                       <p className="text-sm font-extrabold">
-                        {radarActive ? 'Radar ativo — Recetores próximos' : 'Keshare por Aproximação (Enviar)'}
+                        {radarActive
+                          ? 'Radar ativo — Recetores próximos'
+                          : 'Keshare por Aproximação (Enviar)'}
                       </p>
                       <p className="text-xs text-slate-400 mt-1">
                         {nfcSupported
                           ? 'NFC disponível neste dispositivo. Escolha um recetor abaixo ou aproxime.'
-                          : 'Peça ao vendedor para ativar "Aproximação (Receber)" em Meu QR.'}
+                          : 'Peça ao vendedor para ativar "Receber por NFC" em Receber (QR / NFC).'}
                       </p>
                     </div>
 
@@ -1104,7 +1460,11 @@ export const StorePaymentSection: React.FC = () => {
                         <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400 font-bold px-1">
                           <span>Recetores Ativos ({nearbyReceivers.length})</span>
                           <span className="flex items-center gap-1">
-                            <RefreshCw className={`w-3 h-3 ${radarLoading ? 'animate-spin text-emerald-400' : ''}`} />
+                            <RefreshCw
+                              className={`w-3 h-3 ${
+                                radarLoading ? 'animate-spin text-emerald-400' : ''
+                              }`}
+                            />
                             3s
                           </span>
                         </div>
@@ -1115,7 +1475,11 @@ export const StorePaymentSection: React.FC = () => {
                         ) : (
                           nearbyReceivers.map((r, idx) => {
                             const sid = r.session_id || r.id || `recv-${idx}`;
-                            const suggested = r.expected_amount_cents ?? r.suggested_amount_cents ?? r.amount_cents ?? 0;
+                            const suggested =
+                              r.expected_amount_cents ??
+                              r.suggested_amount_cents ??
+                              r.amount_cents ??
+                              0;
                             const isSending = sendingToSessionId === sid;
                             return (
                               <div
@@ -1123,13 +1487,17 @@ export const StorePaymentSection: React.FC = () => {
                                 className="p-3.5 rounded-2xl bg-white/10 border border-emerald-400/25 flex items-center justify-between gap-3"
                               >
                                 <div className="min-w-0">
-                                  <p className="text-sm font-extrabold text-white truncate">{r.display_name}</p>
-                                  <p className="text-[11px] text-emerald-300 font-semibold truncate">
+                                  <p className="text-sm font-extrabold text-white truncate">
+                                    {r.display_name}
+                                  </p>
+                                  <p className="text-[11px] text-emerald-300 font-semibold truncate tabular-nums">
                                     {roleLabel(r.role)}
                                     {suggested > 0 ? ` • Sugerido: ${formatMT(suggested)} MT` : ''}
                                   </p>
                                   {r.purpose && (
-                                    <p className="text-[10px] text-slate-400 truncate mt-0.5">{r.purpose}</p>
+                                    <p className="text-[10px] text-slate-400 truncate mt-0.5">
+                                      {r.purpose}
+                                    </p>
                                   )}
                                 </div>
                                 <button
@@ -1149,10 +1517,13 @@ export const StorePaymentSection: React.FC = () => {
 
                     <button
                       type="button"
-                      onClick={() => { setPayMethod('code'); setRadarActive(false); }}
+                      onClick={() => {
+                        setPayMethod('code');
+                        setRadarActive(false);
+                      }}
                       className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold transition"
                     >
-                      Usar Código da Loja / Vendedor
+                      Usar Código / @user
                     </button>
                   </div>
                 )}
@@ -1160,17 +1531,44 @@ export const StorePaymentSection: React.FC = () => {
             </div>
           )}
 
-          {/* ==================== MODE 2: MEU QR (VENDEDOR INFORMAL / PESSOAL) ==================== */}
+          {/* ==================== MODE 2: RECEBER (QR DINÂMICO 120s + RADAR NFC BIDIRECIONAL) ==================== */}
           {mode === 'myqr' && (
             <div className="max-w-md mx-auto text-center space-y-5 animate-kesh-pop">
               <div className="kesh-voucher-ticket rounded-3xl p-7 shadow-lg space-y-4">
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
-                  <BadgeCheck className="w-3.5 h-3.5" />
-                  {roleLabel(user?.role || 'CONSUMER')}
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
+                    <BadgeCheck className="w-3.5 h-3.5" />
+                    {roleLabel(user?.role || 'CONSUMER')}
+                  </div>
+
+                  {/* Live 120s Countdown & Manual Refresh */}
+                  <div className="inline-flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-mono font-extrabold tabular-nums">
+                      <Clock className="w-3 h-3 text-amber-600" />
+                      {formatCountdownMMSS(dynamicQrSecondsLeft)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void refreshDynamicQr()}
+                      disabled={dynamicQrLoading}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 hover:bg-emerald-50 border border-slate-200 text-slate-700 hover:text-emerald-700 text-[11px] font-extrabold transition disabled:opacity-50"
+                      title="Renovar QR Dinâmico agora"
+                    >
+                      <RefreshCw
+                        className={`w-3 h-3 ${dynamicQrLoading ? 'animate-spin text-emerald-600' : ''}`}
+                      />
+                      <span>Renovar QR</span>
+                    </button>
+                  </div>
                 </div>
+
                 <div>
-                  <h3 className="text-xl font-black text-slate-900">{user?.full_name || user?.username}</h3>
-                  <p className="text-xs text-slate-500 mt-0.5">Mostre este QR ao cliente para receber Kesh na hora</p>
+                  <h3 className="text-xl font-black text-slate-900">
+                    {user?.full_name || user?.username}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    QR Dinâmico renovado a cada 2 minutos para receber Kesh na hora
+                  </p>
                 </div>
 
                 <div className="flex justify-center animate-kesh-float">
@@ -1179,8 +1577,12 @@ export const StorePaymentSection: React.FC = () => {
 
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 flex items-center justify-between">
                   <div className="text-left">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block">Seu Código para Receber</span>
-                    <span className="text-lg font-mono font-black text-emerald-700">{sellerDisplayCode}</span>
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                      Seu ID Mãe para Receber
+                    </span>
+                    <span className="text-lg font-mono font-black text-emerald-700 tabular-nums">
+                      {sellerDisplayCode}
+                    </span>
                   </div>
                   <button
                     onClick={() => copyText(sellerDisplayCode, 'myqr')}
@@ -1202,7 +1604,7 @@ export const StorePaymentSection: React.FC = () => {
                 </a>
               </div>
 
-              {/* Aproximação (Receber) — Radar Bidirecional */}
+              {/* Aproximação (Receber) — Radar Bidirecional (100% preservado e proeminente) */}
               <div className="bg-slate-950 text-white rounded-3xl p-6 shadow-xl border border-emerald-500/25 space-y-4">
                 <div className="text-center space-y-1">
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase tracking-wider">
@@ -1220,8 +1622,9 @@ export const StorePaymentSection: React.FC = () => {
                     <p className="text-base font-black text-emerald-300">
                       Recebeste Pagamento por Aproximação!
                     </p>
-                    <p className="text-2xl font-black text-white">
-                      +{formatMT(
+                    <p className="text-2xl font-black text-white tabular-nums">
+                      +
+                      {formatMT(
                         receiveSession.received_amount_cents ??
                           receiveSession.amount_cents ??
                           receiveSession.expected_amount_cents ??
@@ -1241,7 +1644,10 @@ export const StorePaymentSection: React.FC = () => {
                     )}
                     <button
                       type="button"
-                      onClick={() => { setReceiveSession(null); setReceiveRadarActive(false); }}
+                      onClick={() => {
+                        setReceiveSession(null);
+                        setReceiveRadarActive(false);
+                      }}
                       className="mt-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
                     >
                       Ativar Nova Receção
@@ -1255,14 +1661,13 @@ export const StorePaymentSection: React.FC = () => {
                           Valor Esperado (MT, opcional)
                         </label>
                         <input
-                          type="number"
-                          min="0"
-                          step="1"
+                          type="text"
+                          inputMode="decimal"
                           value={receiveAmountStr}
                           onChange={(e) => setReceiveAmountStr(e.target.value)}
                           placeholder="Ex: 150"
                           disabled={receiveRadarActive}
-                          className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
+                          className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white tabular-nums placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
                         />
                       </div>
                       <div>
@@ -1327,17 +1732,22 @@ export const StorePaymentSection: React.FC = () => {
                   <div className="flex items-center gap-3">
                     <CheckCircle2 className="w-10 h-10 text-emerald-600 flex-shrink-0" />
                     <div>
-                      <p className="text-sm font-black text-emerald-900">
+                      <p className="text-sm font-black text-emerald-900 tabular-nums">
                         Saldo Adicionado! +{formatMT(consumedBanner.amountCents)} MT
                       </p>
                       <p className="text-xs text-emerald-700">
-                        Token {consumedBanner.code} • Finalidade: <strong>{consumedBanner.purpose}</strong>
+                        Token <span className="font-mono tabular-nums">{consumedBanner.code}</span> •
+                        Finalidade: <strong>{consumedBanner.purpose}</strong>
                       </p>
                     </div>
                   </div>
                   <div className="text-right">
-                    <span className="text-[10px] font-bold uppercase text-emerald-600 block">Novo Saldo da Loja</span>
-                    <span className="text-xl font-black text-emerald-900">{formatMT(consumedBanner.merchantBalanceCents)} MT</span>
+                    <span className="text-[10px] font-bold uppercase text-emerald-600 block">
+                      Novo Saldo da Loja
+                    </span>
+                    <span className="text-xl font-black text-emerald-900 tabular-nums">
+                      {formatMT(consumedBanner.merchantBalanceCents)} MT
+                    </span>
                   </div>
                 </div>
               )}
@@ -1348,7 +1758,7 @@ export const StorePaymentSection: React.FC = () => {
                   value={consumeInput}
                   onChange={(e) => setConsumeInput(e.target.value)}
                   placeholder="Digite o token de 6 dígitos (ex: 492817)"
-                  className="flex-1 px-4 py-3 rounded-2xl border border-slate-300 font-mono text-base tracking-widest"
+                  className="flex-1 px-4 py-3 rounded-2xl border border-slate-300 font-mono text-base tracking-widest tabular-nums"
                   required
                 />
                 <button
@@ -1362,8 +1772,13 @@ export const StorePaymentSection: React.FC = () => {
 
               <div>
                 <div className="flex items-center justify-between mb-3">
-                  <h3 className="text-xs font-extrabold uppercase text-slate-500">Últimos Recebimentos em Loja</h3>
-                  <button onClick={loadRecent} className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500">
+                  <h3 className="text-xs font-extrabold uppercase text-slate-500">
+                    Últimos Recebimentos em Loja
+                  </h3>
+                  <button
+                    onClick={loadRecent}
+                    className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500"
+                  >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -1372,12 +1787,19 @@ export const StorePaymentSection: React.FC = () => {
                 ) : (
                   <div className="space-y-2">
                     {recentTokens.map((t) => (
-                      <div key={t.id} className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between">
+                      <div
+                        key={t.id}
+                        className="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between"
+                      >
                         <div>
                           <p className="text-xs font-bold text-slate-800">{t.purpose}</p>
-                          <p className="text-[10px] font-mono text-slate-500">Token: {t.formatted_code}</p>
+                          <p className="text-[10px] font-mono text-slate-500 tabular-nums">
+                            Token: {t.formatted_code}
+                          </p>
                         </div>
-                        <span className="text-xs font-black text-emerald-600">+{formatMT(t.net_credited_cents || t.amount_cents)} MT</span>
+                        <span className="text-xs font-black text-emerald-600 tabular-nums">
+                          +{formatMT(t.net_credited_cents || t.amount_cents)} MT
+                        </span>
                       </div>
                     ))}
                   </div>
@@ -1390,29 +1812,41 @@ export const StorePaymentSection: React.FC = () => {
           {mode === 'topup' && canSell && (
             <div className="space-y-5 max-w-xl">
               <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-                Como revendedor autorizado, pode transferir saldo diretamente para <strong>Clientes</strong>, <strong>Outros Agentes</strong> ou <strong>Lojas/Comerciantes</strong>.
+                Como revendedor autorizado, pode transferir saldo diretamente para{' '}
+                <strong>Clientes</strong>, <strong>Outros Agentes</strong> ou{' '}
+                <strong>Lojas/Comerciantes</strong>.
               </div>
               {topupReceipt && (
-                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-xs text-emerald-900 space-y-1 animate-kesh-pop">
+                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-300 text-xs text-emerald-900 space-y-1 animate-kesh-pop tabular-nums">
                   <p className="font-black flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Recarga concluída!
                   </p>
-                  <p>Destino: <strong>{topupReceipt.recipient_name}</strong> ({roleLabel(topupReceipt.recipient_role)}) — {topupReceipt.recipient_phone}</p>
-                  <p>Valor: <strong>{formatMT(topupReceipt.amount_cents)} MT</strong> • Finalidade: {topupReceipt.purpose}</p>
-                  <p>Seu novo saldo: <strong>{formatMT(topupReceipt.new_sender_balance_cents)} MT</strong></p>
+                  <p>
+                    Destino: <strong>{topupReceipt.recipient_name}</strong> (
+                    {roleLabel(topupReceipt.recipient_role)}) —{' '}
+                    {formatMozPhoneLocal(topupReceipt.recipient_phone)}
+                  </p>
+                  <p>
+                    Valor: <strong>{formatMT(topupReceipt.amount_cents)} MT</strong> • Finalidade:{' '}
+                    {topupReceipt.purpose}
+                  </p>
+                  <p>
+                    Seu novo saldo:{' '}
+                    <strong>{formatMT(topupReceipt.new_sender_balance_cents)} MT</strong>
+                  </p>
                 </div>
               )}
               <form onSubmit={handleMerchantTopup} className="space-y-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Telefone, Username ou Código Mãe (Cliente / Agente / Loja)
+                    ID Mãe (6 dígitos), @username ou Telefone (9 dígitos)
                   </label>
                   <input
                     type="text"
                     value={recipIdent}
                     onChange={(e) => setRecipIdent(e.target.value)}
-                    placeholder="Ex: 841234567 ou KSH-AGENT-000123"
-                    className="w-full px-4 py-2.5 rounded-2xl border border-slate-300 text-sm font-mono"
+                    placeholder="Ex: 881920, @carlos ou 841234567"
+                    className="w-full px-4 py-2.5 rounded-2xl border border-slate-300 text-sm font-mono tabular-nums"
                     required
                   />
                 </div>
@@ -1420,12 +1854,11 @@ export const StorePaymentSection: React.FC = () => {
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">Valor (MT)</label>
                     <input
-                      type="number"
-                      min="1"
-                      step="1"
+                      type="text"
+                      inputMode="decimal"
                       value={topupAmountMT}
                       onChange={(e) => setTopupAmountMT(e.target.value)}
-                      className="w-full px-4 py-2.5 rounded-2xl border border-slate-300 text-sm font-bold"
+                      className="w-full px-4 py-2.5 rounded-2xl border border-slate-300 text-sm font-bold tabular-nums"
                       required
                     />
                   </div>
@@ -1453,6 +1886,46 @@ export const StorePaymentSection: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* 4-Digit Security PIN Confirmation Modal for Code Transfer & NFC Proximity Send */}
+      <PinConfirmModal
+        isOpen={pendingPinIntent !== null}
+        title={
+          pendingPinIntent?.kind === 'RADAR'
+            ? 'Autorizar Envio por NFC'
+            : 'Autorizar Transferência Kesh'
+        }
+        recipient={
+          pendingPinIntent?.kind === 'RADAR'
+            ? pendingPinIntent.receiver.display_name
+            : pendingPinIntent?.recipientLabel || ''
+        }
+        amountCents={pendingPinIntent?.amountCents || 0}
+        purpose={pendingPinIntent?.purpose || ''}
+        pinType="SEND"
+        token={token}
+        onConfirmed={(verifiedPin) => {
+          if (!pendingPinIntent) return;
+          if (pendingPinIntent.kind === 'CODE') {
+            return executePayBySellerCode(
+              pendingPinIntent.sellerCode,
+              pendingPinIntent.amountCents,
+              pendingPinIntent.purpose,
+              pendingPinIntent.idempKey,
+              verifiedPin
+            );
+          }
+          return executeSendProximity(
+            pendingPinIntent.receiver,
+            pendingPinIntent.sessionId,
+            pendingPinIntent.amountCents,
+            pendingPinIntent.purpose,
+            pendingPinIntent.idempKey,
+            verifiedPin
+          );
+        }}
+        onClose={() => setPendingPinIntent(null)}
+      />
     </div>
   );
 };

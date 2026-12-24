@@ -25,6 +25,12 @@ import {
   Compass,
   History,
   BookOpen,
+  Home,
+  Ticket,
+  Users,
+  Lock,
+  Receipt,
+  Contact,
 } from 'lucide-react';
 
 interface DashboardSidebarProps {
@@ -48,34 +54,81 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
 
   const menuSections = [
     {
-      title: 'CARTEIRA & PAGAMENTOS',
+      title: 'INÍCIO & CARTEIRA',
       items: [
         {
+          id: 'home' as TabType,
+          label: 'Início',
+          icon: Home,
+          badge: 'Home',
+          roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
+        },
+        {
           id: 'cashin' as TabType,
-          label: 'Depositar / Gerar PIN',
+          label: 'Depositar / KeshPin',
           icon: ArrowDownCircle,
-          badge: 'PIN',
+          badge: 'KeshPin',
+          roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
+        },
+        {
+          id: 'pocket' as TabType,
+          label: 'My Pocket',
+          icon: Ticket,
+          badge: 'Vouchers',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
         {
           id: 'storepay' as TabType,
-          label: 'Transferir / Pagar',
+          label: 'Transferir / NFC',
           icon: QrCode,
-          badge: 'QR / NFC',
+          badge: 'QR 120s',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
         {
           id: 'card' as TabType,
           label: 'Cartão Virtual',
           icon: CreditCard,
-          badge: 'Capitec Pay',
+          badge: 'NFC Tap',
+          roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
+        },
+        {
+          id: 'contacts' as TabType,
+          label: 'Contactos',
+          icon: Contact,
+          badge: 'Favoritos',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
         {
           id: 'history' as TabType,
-          label: 'Histórico & Rastreio',
+          label: 'Histórico',
           icon: History,
           badge: 'SHA-256',
+          roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
+        },
+      ],
+    },
+    {
+      title: 'SOCIAL, ESCROW & SERVIÇOS',
+      items: [
+        {
+          id: 'groups' as TabType,
+          label: 'Carteiras de Grupo',
+          icon: Users,
+          badge: 'N-02',
+          roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
+        },
+        {
+          id: 'escrow' as TabType,
+          label: 'Escrow P2P',
+          icon: Lock,
+          badge: 'N-03',
+          roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
+        },
+        {
+          id: 'paybill' as TabType,
+          label: 'Serviços (Pay Bill)',
+          icon: Receipt,
+          badge: 'Demo',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
         {
@@ -85,14 +138,9 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
           badge: 'KeshPin',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
-      ],
-    },
-    {
-      title: 'SERVIÇOS & COMUNIDADE',
-      items: [
         {
           id: 'vas' as TabType,
-          label: 'Recargas & Credelec',
+          label: 'Pacotes & VAS',
           icon: Zap,
           badge: 'VAS',
           roles: ['SUPER_ADMIN', 'AGENT_POS', 'CONSUMER'],
@@ -108,7 +156,7 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
           id: 'pillars' as TabType,
           label: 'Hub 8 Pilares',
           icon: Compass,
-          badge: 'Novo',
+          badge: 'Links/Out',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
         {
@@ -184,15 +232,15 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
         />
       )}
 
-      {/* Sidebar Container */}
+      {/* Sidebar Container (260px per Layout v2 §2.2) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 w-[272px] bg-white border-r border-slate-200/80 shadow-xl shadow-slate-900/5 lg:shadow-none transform transition-transform duration-300 ease-in-out flex flex-col justify-between ${
+        className={`fixed inset-y-0 left-0 z-50 w-[260px] bg-white border-r border-slate-200/80 shadow-xl shadow-slate-900/5 lg:shadow-none transform transition-transform duration-300 ease-in-out flex flex-col justify-between ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         } lg:translate-x-0`}
       >
         <div className="flex flex-col min-h-0 flex-1">
-          {/* Logo Bar */}
-          <div className="flex items-center justify-between h-[72px] px-5 border-b border-slate-100 bg-white shrink-0">
+          {/* Logo Bar (64px per Layout v2 §2.2) */}
+          <div className="flex items-center justify-between h-[64px] px-4 border-b border-slate-100 bg-white shrink-0">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-600 flex items-center justify-center font-black text-xl text-white shadow-md shadow-emerald-600/25 ring-1 ring-amber-400/20">
                 K

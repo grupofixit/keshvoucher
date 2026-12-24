@@ -2,6 +2,7 @@
 // Software Licenciado exclusivamente para Grupo FixIT, Limitada.
 // Contacto: dev@grupofixit.co.mz | Produto: KeshVoucher (Moeda Virtual Kesh)
 
+import * as crypto from 'crypto';
 import {
   KeshClientOptions,
   RedeemOptions,
@@ -293,14 +294,19 @@ export class KeshServerClient {
       // Verificar tempo para evitar replay attack (300 segundos)
       const tsNum = parseInt(timestamp, 10);
       const nowSec = Math.floor(Date.now() / 1000);
-      if (Math.abs(nowSec - tsNum) > 300) {
+      if (Number.isNaN(tsNum) || Math.abs(nowSec - tsNum) > 300) {
         throw new Error('Assinatura do webhook expirada (diferença de tempo superior a 300s).');
       }
 
       const expectedPayload = `${timestamp}.${rawBody}`;
       const expectedSig = utils.computeHmacSha256(expectedPayload, this.webhookSecret);
 
-      if (expectedSig !== receivedSignature) {
+      const expectedBuf = Buffer.from(expectedSig, 'utf8');
+      const receivedBuf = Buffer.from(receivedSignature, 'utf8');
+      if (
+        expectedBuf.byteLength !== receivedBuf.byteLength ||
+        !crypto.timingSafeEqual(expectedBuf, receivedBuf)
+      ) {
         throw new Error('Assinatura do webhook não confere.');
       }
 

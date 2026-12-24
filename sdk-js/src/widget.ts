@@ -15,6 +15,29 @@ export interface WidgetOpenOptions {
   onClose?: () => void;
 }
 
+/**
+ * Formata centavos inteiros em Meticais (MT) sem divisão em vírgula flutuante.
+ * Exemplo: 150000 -> "1.500,00"
+ */
+function formatCentsMT(cents: number): string {
+  const safe = Math.max(0, Math.trunc(Number(cents) || 0));
+  const whole = Math.floor(safe / 100);
+  const frac = String(safe % 100).padStart(2, '0');
+  const wholeFormatted = String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${wholeFormatted},${frac}`;
+}
+
+/**
+ * Gera chave de idempotência segura em ambiente de navegador ou Node.
+ */
+function createIdempotencyKey(prefix: string): string {
+  const browserCrypto = typeof globalThis !== 'undefined' ? globalThis.crypto : undefined;
+  if (browserCrypto && typeof browserCrypto.randomUUID === 'function') {
+    return `${prefix}_${browserCrypto.randomUUID()}`;
+  }
+  return `${prefix}_${utils.generateUuid()}`;
+}
+
 export class KeshCheckoutWidget {
   private static modalId = 'kesh-checkout-modal-container';
 
@@ -35,8 +58,8 @@ export class KeshCheckoutWidget {
     }
 
     const apiBaseUrl = (options.apiBaseUrl || 'http://localhost:8080/api/v1').replace(/\/$/, '');
-    const merchantName = options.merchantName || 'Comerciante Parceiro';
-    const customerRef = options.customerReference || 'CONTA_CLIENTE';
+    const merchantName = String(options.merchantName || 'Comerciante Parceiro').trim() || 'Comerciante Parceiro';
+    const customerRef = String(options.customerReference || 'CONTA_CLIENTE').trim() || 'CONTA_CLIENTE';
 
     // Criar Overlay
     const overlay = document.createElement('div');
@@ -63,6 +86,7 @@ export class KeshCheckoutWidget {
     card.style.boxShadow = '0 25px 50px -12px rgba(0, 0, 0, 0.25)';
     card.style.border = '1px solid #e2e8f0';
 
+    // Template estático sem interpolação de dados externos (prevenção estrita de XSS / CWE-79)
     card.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px;">
         <div style="display:flex; align-items:center; gap:8px;">
@@ -71,25 +95,25 @@ export class KeshCheckoutWidget {
           </div>
           <div>
             <h3 style="margin:0; font-size:17px; font-weight:700; color:#0f172a;">Pagar com KeshVoucher</h3>
-            <span style="font-size:11px; color:#64748b;">${merchantName} • Moçambique</span>
+            <span id="kesh-merchant-subtitle" style="font-size:11px; color:#64748b;"></span>
           </div>
         </div>
-        <button id="kesh-close-btn" style="background:none; border:none; font-size:22px; color:#94a3b8; cursor:pointer; padding:4px;">&times;</button>
+        <button id="kesh-close-btn" type="button" style="background:none; border:none; font-size:22px; color:#94a3b8; cursor:pointer; padding:4px;">&times;</button>
       </div>
 
       <!-- Abas de Método -->
       <div style="display:flex; gap:6px; background:#f1f5f9; padding:4px; border-radius:10px; margin-bottom:16px;">
-        <button id="kesh-tab-pin" style="flex:1; padding:8px; font-size:12px; font-weight:700; border-radius:8px; border:none; cursor:pointer; background:#ffffff; color:#0f172a; box-shadow:0 1px 3px rgba(0,0,0,0.1);">
+        <button id="kesh-tab-pin" type="button" style="flex:1; padding:8px; font-size:12px; font-weight:700; border-radius:8px; border:none; cursor:pointer; background:#ffffff; color:#0f172a; box-shadow:0 1px 3px rgba(0,0,0,0.1);">
           1. Já tenho KeshPin (16 Dígitos)
         </button>
-        <button id="kesh-tab-code" style="flex:1; padding:8px; font-size:12px; font-weight:700; border-radius:8px; border:none; cursor:pointer; background:transparent; color:#64748b;">
+        <button id="kesh-tab-code" type="button" style="flex:1; padding:8px; font-size:12px; font-weight:700; border-radius:8px; border:none; cursor:pointer; background:transparent; color:#64748b;">
           2. Pagar no Agente (Código 6 Dígitos)
         </button>
       </div>
 
       <!-- Área do Método A: Digitar PIN -->
       <div id="kesh-view-pin">
-        <label style="display:block; font-size:12px; font-weight:600; color:#334155; margin-bottom:6px;">
+        <label for="kesh-pin-input" style="display:block; font-size:12px; font-weight:600; color:#334155; margin-bottom:6px;">
           Insira o PIN de 16 dígitos do seu talão:
         </label>
         <div style="position:relative; margin-bottom:12px;">
@@ -98,7 +122,7 @@ export class KeshCheckoutWidget {
           <div id="kesh-luhn-indicator" style="font-size:11px; margin-top:6px; font-weight:600; display:none;"></div>
         </div>
 
-        <button id="kesh-pay-btn" style="width:100%; background:#16a34a; color:#ffffff; border:none; padding:13px; border-radius:10px; font-size:14px; font-weight:700; cursor:pointer; transition:background-color 0.2s;">
+        <button id="kesh-pay-btn" type="button" style="width:100%; background:#16a34a; color:#ffffff; border:none; padding:13px; border-radius:10px; font-size:14px; font-weight:700; cursor:pointer; transition:background-color 0.2s;">
           Confirmar Depósito
         </button>
       </div>
@@ -117,7 +141,7 @@ export class KeshCheckoutWidget {
           </p>
         </div>
 
-        <button id="kesh-gen-code-btn" style="width:100%; background:#2563eb; color:#ffffff; border:none; padding:13px; border-radius:10px; font-size:14px; font-weight:700; cursor:pointer;">
+        <button id="kesh-gen-code-btn" type="button" style="width:100%; background:#2563eb; color:#ffffff; border:none; padding:13px; border-radius:10px; font-size:14px; font-weight:700; cursor:pointer;">
           Gerar Novo Código de 6 Dígitos
         </button>
       </div>
@@ -126,6 +150,12 @@ export class KeshCheckoutWidget {
         Garantido por <strong>Grupo FixIT, Limitada</strong> | Troco automático em caso de valor superior
       </div>
     `;
+
+    // Atribuição segura via textContent (nunca innerHTML)
+    const merchantSubtitle = card.querySelector('#kesh-merchant-subtitle') as HTMLSpanElement | null;
+    if (merchantSubtitle) {
+      merchantSubtitle.textContent = `${merchantName} • Moçambique`;
+    }
 
     overlay.appendChild(card);
     document.body.appendChild(overlay);
@@ -141,6 +171,23 @@ export class KeshCheckoutWidget {
     const luhnInd = card.querySelector('#kesh-luhn-indicator') as HTMLDivElement;
     const genCodeBtn = card.querySelector('#kesh-gen-code-btn') as HTMLButtonElement;
     const codeDisplay = card.querySelector('#kesh-generated-code') as HTMLDivElement;
+
+    if (typeof options.amountCents === 'number' && options.amountCents > 0) {
+      payBtn.textContent = `Confirmar Depósito (${formatCentsMT(options.amountCents)} MT)`;
+    }
+
+    // Chave de idempotência reutilizada em retentativas para a mesma tentativa (mesmo PIN + sessão)
+    let activeAttemptSignature = '';
+    let activeIdempotencyKey = '';
+
+    const getAttemptIdempotencyKey = (sessionToken: string, cleanPin: string): string => {
+      const sig = `${sessionToken}:${cleanPin}`;
+      if (sig !== activeAttemptSignature || !activeIdempotencyKey) {
+        activeAttemptSignature = sig;
+        activeIdempotencyKey = createIdempotencyKey('kesh_chk');
+      }
+      return activeIdempotencyKey;
+    };
 
     const closeModal = () => {
       overlay.remove();
@@ -184,11 +231,11 @@ export class KeshCheckoutWidget {
         luhnInd.style.display = 'block';
         if (isValid) {
           luhnInd.style.color = '#16a34a';
-          luhnInd.innerText = '✓ Formato e Checksum de Luhn Válidos';
+          luhnInd.textContent = '✓ Formato e Checksum de Luhn Válidos';
           pinInput.style.borderColor = '#16a34a';
         } else {
           luhnInd.style.color = '#dc2626';
-          luhnInd.innerText = '✗ Checksum de Luhn inválido';
+          luhnInd.textContent = '✗ Checksum de Luhn inválido';
           pinInput.style.borderColor = '#dc2626';
         }
       } else {
@@ -205,19 +252,27 @@ export class KeshCheckoutWidget {
         return;
       }
 
+      const defaultLabel =
+        typeof options.amountCents === 'number' && options.amountCents > 0
+          ? `Confirmar Depósito (${formatCentsMT(options.amountCents)} MT)`
+          : 'Confirmar Depósito';
+
       payBtn.disabled = true;
-      payBtn.innerText = 'Processando...';
+      payBtn.textContent = 'Processando...';
 
       try {
-        const sessionToken = (options as any).sessionToken;
+        const sessionToken = options.sessionToken;
         if (!sessionToken) {
           throw new Error('sessionToken obrigatório: crie uma checkout session no backend do parceiro via KeshServerClient.');
         }
+
+        const idempotencyKey = getAttemptIdempotencyKey(sessionToken, cleanPin);
 
         const res = await fetch(`${apiBaseUrl}/checkout/pay`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'X-Idempotency-Key': idempotencyKey,
           },
           body: JSON.stringify({
             session_token: sessionToken,
@@ -225,45 +280,63 @@ export class KeshCheckoutWidget {
           }),
         });
 
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Erro ao resgatar');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.error || 'Erro ao resgatar');
+        }
 
-        alert(`Pagamento efetuado com sucesso! Creditado na conta: ${((data.amount_cents || options.amountCents || 0) / 100).toFixed(2)} MT.`);
+        activeIdempotencyKey = '';
+        activeAttemptSignature = '';
+
+        const creditedCents =
+          typeof data.amount_cents === 'number'
+            ? data.amount_cents
+            : typeof options.amountCents === 'number'
+            ? options.amountCents
+            : 0;
+
+        alert(`Pagamento efetuado com sucesso! Creditado na conta: ${formatCentsMT(creditedCents)} MT.`);
         closeModal();
         if (options.onSuccess) options.onSuccess(data);
-      } catch (err: any) {
-        alert(err.message || 'Falha ao processar voucher.');
+      } catch (err: unknown) {
+        const errorObj = err instanceof Error ? err : new Error('Falha ao processar voucher.');
+        alert(errorObj.message || 'Falha ao processar voucher.');
+        if (options.onError) options.onError(errorObj);
         payBtn.disabled = false;
-        payBtn.innerText = 'Confirmar Depósito';
+        payBtn.textContent = defaultLabel;
       }
     });
 
     // Gerar Código Temporário de 6 Dígitos
     genCodeBtn.addEventListener('click', async () => {
       genCodeBtn.disabled = true;
-      genCodeBtn.innerText = 'Gerando Código Seguro...';
+      genCodeBtn.textContent = 'Gerando Código Seguro...';
 
       try {
         const res = await fetch(`${apiBaseUrl}/deposit-codes/create`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Idempotency-Key': createIdempotencyKey('kesh_depcode'),
+          },
           body: JSON.stringify({
             merchant_name: merchantName,
             customer_reference: customerRef,
-            amount_cents: options.amountCents || 0,
+            amount_cents: Math.max(0, Math.trunc(options.amountCents || 0)),
           }),
         });
 
-        const data = await res.json();
-        if (data.code) {
-          codeDisplay.innerText = `${data.code.slice(0, 3)} ${data.code.slice(3, 6)}`;
+        const data = await res.json().catch(() => ({}));
+        if (typeof data.code === 'string' && data.code.length >= 6) {
+          const cleanCode = data.code.replace(/[^0-9A-Za-z]/g, '').slice(0, 6);
+          codeDisplay.textContent = `${cleanCode.slice(0, 3)} ${cleanCode.slice(3, 6)}`;
         }
       } catch {
         const rnd = Math.floor(100000 + Math.random() * 900000).toString();
-        codeDisplay.innerText = `${rnd.slice(0, 3)} ${rnd.slice(3, 6)}`;
+        codeDisplay.textContent = `${rnd.slice(0, 3)} ${rnd.slice(3, 6)}`;
       } finally {
         genCodeBtn.disabled = false;
-        genCodeBtn.innerText = 'Gerar Outro Código';
+        genCodeBtn.textContent = 'Gerar Outro Código';
       }
     });
   }

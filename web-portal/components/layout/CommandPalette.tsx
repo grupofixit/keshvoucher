@@ -48,7 +48,13 @@ interface CommandItem {
 }
 
 const ALL_COMMANDS: CommandItem[] = [
-  { id: 'storepay', label: 'Pagar ou Receber (KeshPay)', hint: 'Numpad, QR, Código, Aproximação', keywords: 'pagar receber qr aproximar nfc loja codigo', icon: QrCode, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'home', label: 'Início (Home Dashboard)', hint: 'Saldo, Quick Send, Vouchers e Extrato', keywords: 'inicio home dashboard resumo quick send', icon: Compass, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'pocket', label: 'My Pocket (Meus KeshPins)', hint: 'Ativos, Usados, Expirados e Tickets', keywords: 'pocket meus vouchers keshpin tickets cupoes', icon: Scissors, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'contacts', label: 'Contactos & Favoritos', hint: 'Livro de contactos e envio rápido', keywords: 'contactos favoritos amigos pessoas quick send', icon: User, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'groups', label: 'Carteiras de Grupo', hint: 'Família, Amigos e Trabalho partilhado', keywords: 'grupos familia amigos trabalho carteira partilhada', icon: ShieldCheck, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'escrow', label: 'Escrow P2P (Compra Segura)', hint: 'Retenção até entrega confirmada', keywords: 'escrow p2p garantia compra venda disputa', icon: ShieldCheck, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'paybill', label: 'Serviços / Pay Bill (Demo)', hint: 'Credelec EDM, FIPAG, DStv, Recargas', keywords: 'paybill servicos credelec fipag agua dstv gotv zap', icon: Zap, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'storepay', label: 'Transferir / Pagar (QR 120s & NFC)', hint: 'Numpad, QR Dinâmico, Código, NFC', keywords: 'pagar transferir receber qr aproximar nfc loja codigo', icon: QrCode, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
   { id: 'cashin', label: 'Depositar na Carteira (Cash-In)', hint: 'M-Pesa, e-Mola, mKesh, KeshPin', keywords: 'depositar topup cashin mpesa emola mkesh', icon: ArrowDownCircle, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
   { id: 'card', label: 'Cartão Virtual Kesh (KVC)', hint: 'Código de barras, NFC, Horizontal', keywords: 'cartao card kvc barcode nfc congelar', icon: CreditCard, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
   { id: 'split', label: 'Split / Troco & Merge', hint: 'Fracionar ou juntar KeshPins', keywords: 'split troco merge dividir juntar keshpin voucher', icon: Scissors, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },

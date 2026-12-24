@@ -25,7 +25,28 @@ import {
   BookOpen,
 } from 'lucide-react';
 
-export type TabType = 'backoffice' | 'developer' | 'enterprise' | 'agent' | 'cashin' | 'storepay' | 'card' | 'history' | 'split' | 'vas' | 'arcade' | 'pillars' | 'ussd' | 'profile' | 'docs';
+export type TabType =
+  | 'home'
+  | 'pocket'
+  | 'contacts'
+  | 'paybill'
+  | 'groups'
+  | 'escrow'
+  | 'backoffice'
+  | 'developer'
+  | 'enterprise'
+  | 'agent'
+  | 'cashin'
+  | 'storepay'
+  | 'card'
+  | 'history'
+  | 'split'
+  | 'vas'
+  | 'arcade'
+  | 'pillars'
+  | 'ussd'
+  | 'profile'
+  | 'docs';
 
 interface HeaderProps {
   activeTab: TabType;

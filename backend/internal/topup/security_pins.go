@@ -12,19 +12,57 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 )
 
-// TxPinSettings representa o estado de configuração de PINs de transação e NFC do utilizador.
+// MandatoryPinThresholdCents define o patamar (1.500,00 MT = 150.000 centavos)
+// acima do qual a confirmação por PIN de 4 dígitos é SEMPRE obrigatória.
+const MandatoryPinThresholdCents int64 = 150000
+
+// TxPinSettings representa o estado de configuração de PINs de transação, NFC e limites por operação do utilizador.
 type TxPinSettings struct {
-	HasTxPin        bool `json:"has_tx_pin"`
-	HasSendPin      bool `json:"has_send_pin"`
-	HasCardPin      bool `json:"has_card_pin"`
-	HasUSSDPin      bool `json:"has_ussd_pin"`
-	NFCTapEnabled   bool `json:"nfc_tap_enabled"`
-	RequirePinOnTap bool `json:"require_pin_on_tap"`
+	HasTxPin                   bool  `json:"has_tx_pin"`
+	HasSendPin                 bool  `json:"has_send_pin"`
+	HasCardPin                 bool  `json:"has_card_pin"`
+	HasUSSDPin                 bool  `json:"has_ussd_pin"`
+	NFCTapEnabled              bool  `json:"nfc_tap_enabled"`
+	RequirePinOnTap            bool  `json:"require_pin_on_tap"`
+	RequirePinNormal           bool  `json:"require_pin_normal"`
+	RequirePinCard             bool  `json:"require_pin_card"`
+	RequirePinNFC              bool  `json:"require_pin_nfc"`
+	LimitNormalCents           int64 `json:"limit_normal_cents"`
+	LimitCardCents             int64 `json:"limit_card_cents"`
+	LimitNFCCents              int64 `json:"limit_nfc_cents"`
+	MandatoryPinThresholdCents int64 `json:"mandatory_pin_threshold_cents"`
+}
+
+// TxPinLimitsUpdate representa o payload de atualização de limites personalizados (>= 1000 centavos) e preferências de PIN.
+type TxPinLimitsUpdate struct {
+	RequirePinNormal *bool  `json:"require_pin_normal"`
+	RequirePinCard   *bool  `json:"require_pin_card"`
+	RequirePinNFC    *bool  `json:"require_pin_nfc"`
+	NFCTapEnabled    *bool  `json:"nfc_tap_enabled"`
+	RequirePinOnTap  *bool  `json:"require_pin_on_tap"`
+	LimitNormalCents *int64 `json:"limit_normal_cents"`
+	LimitCardCents   *int64 `json:"limit_card_cents"`
+	LimitNFCCents    *int64 `json:"limit_nfc_cents"`
+}
+
+// PinCheckError representa uma violação estruturada de PIN ou limite de operação.
+type PinCheckError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *PinCheckError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
 }
 
 // NearbyNFCCard representa um cartão virtual elegível para descoberta por aproximação (NFC/Tap) com nome mascarado.
@@ -52,6 +90,14 @@ func isAllDigits(s string) bool {
 
 func isFourDigitPin(pin string) bool {
 	return len(pin) == 4 && isAllDigits(pin)
+}
+
+func formatMTCents(cents int64) string {
+	if cents < 0 {
+		cents = -cents
+		return fmt.Sprintf("-%d,%02d MT", cents/100, cents%100)
+	}
+	return fmt.Sprintf("%d,%02d MT", cents/100, cents%100)
 }
 
 // MaskFullName mantém a primeira palavra completa e mascara os caracteres interiores de cada palavra seguinte com '*',
@@ -116,7 +162,7 @@ func verifyPinHash(storedHash, plainPin string) bool {
 	return subtle.ConstantTimeCompare([]byte(hexSum), []byte(storedLower)) == 1
 }
 
-// GetTxPinSettings devolve a configuração atual de PINs de transação e NFC do utilizador.
+// GetTxPinSettings devolve a configuração atual de PINs de transação, NFC e limites por categoria do utilizador.
 func (s *TopupService) GetTxPinSettings(ctx context.Context, userID string) (*TxPinSettings, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
@@ -125,6 +171,9 @@ func (s *TopupService) GetTxPinSettings(ctx context.Context, userID string) (*Tx
 
 	var txHash, sendHash, cardHash, ussdHash string
 	var nfcTapEnabled, requirePinOnTap bool
+	var requirePinNormal, requirePinCard, requirePinNFC bool
+	var limitNormalCents, limitCardCents, limitNFCCents int64
+
 	err := s.pool.QueryRow(ctx, `
 		SELECT
 			COALESCE(tx_pin_hash, ''),
@@ -132,10 +181,29 @@ func (s *TopupService) GetTxPinSettings(ctx context.Context, userID string) (*Tx
 			COALESCE(pin_card_hash, ''),
 			COALESCE(ussd_pin_hash, ''),
 			COALESCE(nfc_tap_enabled, TRUE),
-			COALESCE(require_pin_on_tap, TRUE)
+			COALESCE(require_pin_on_tap, TRUE),
+			COALESCE(require_pin_normal, TRUE),
+			COALESCE(require_pin_card, TRUE),
+			COALESCE(require_pin_nfc, FALSE),
+			COALESCE(limit_normal_cents, 10000000),
+			COALESCE(limit_card_cents, 5000000),
+			COALESCE(limit_nfc_cents, 150000)
 		FROM users
 		WHERE id = $1
-	`, userID).Scan(&txHash, &sendHash, &cardHash, &ussdHash, &nfcTapEnabled, &requirePinOnTap)
+	`, userID).Scan(
+		&txHash,
+		&sendHash,
+		&cardHash,
+		&ussdHash,
+		&nfcTapEnabled,
+		&requirePinOnTap,
+		&requirePinNormal,
+		&requirePinCard,
+		&requirePinNFC,
+		&limitNormalCents,
+		&limitCardCents,
+		&limitNFCCents,
+	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, errors.New("utilizador não encontrado")
@@ -144,12 +212,19 @@ func (s *TopupService) GetTxPinSettings(ctx context.Context, userID string) (*Tx
 	}
 
 	return &TxPinSettings{
-		HasTxPin:        txHash != "",
-		HasSendPin:      sendHash != "",
-		HasCardPin:      cardHash != "",
-		HasUSSDPin:      ussdHash != "",
-		NFCTapEnabled:   nfcTapEnabled,
-		RequirePinOnTap: requirePinOnTap,
+		HasTxPin:                   txHash != "",
+		HasSendPin:                 sendHash != "",
+		HasCardPin:                 cardHash != "",
+		HasUSSDPin:                 ussdHash != "",
+		NFCTapEnabled:              nfcTapEnabled,
+		RequirePinOnTap:            requirePinOnTap,
+		RequirePinNormal:           requirePinNormal,
+		RequirePinCard:             requirePinCard,
+		RequirePinNFC:              requirePinNFC,
+		LimitNormalCents:           limitNormalCents,
+		LimitCardCents:             limitCardCents,
+		LimitNFCCents:              limitNFCCents,
+		MandatoryPinThresholdCents: MandatoryPinThresholdCents,
 	}, nil
 }
 
@@ -216,6 +291,200 @@ func (s *TopupService) SaveTxPinSettings(ctx context.Context, userID, pinType, p
 	}
 
 	return s.GetTxPinSettings(ctx, userID)
+}
+
+// UpdateTxPinLimitsAndPrefs atualiza os limites personalizados por categoria (>= 1000 centavos)
+// e as preferências de exigência de PIN para operações normais, cartão virtual e NFC/Tap.
+func (s *TopupService) UpdateTxPinLimitsAndPrefs(ctx context.Context, userID string, req TxPinLimitsUpdate) (*TxPinSettings, error) {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, errors.New("user_id obrigatório")
+	}
+
+	const maxAllowedLimitCents int64 = 10000000000 // 100.000.000,00 MT
+
+	if req.LimitNormalCents != nil {
+		if *req.LimitNormalCents < 1000 || *req.LimitNormalCents > maxAllowedLimitCents {
+			return nil, errors.New("o limite de operações normais deve ser pelo menos 10,00 MT (1000 centavos)")
+		}
+	}
+	if req.LimitCardCents != nil {
+		if *req.LimitCardCents < 1000 || *req.LimitCardCents > maxAllowedLimitCents {
+			return nil, errors.New("o limite de operações de cartão deve ser pelo menos 10,00 MT (1000 centavos)")
+		}
+	}
+	if req.LimitNFCCents != nil {
+		if *req.LimitNFCCents < 1000 || *req.LimitNFCCents > maxAllowedLimitCents {
+			return nil, errors.New("o limite de operações NFC/Tap deve ser pelo menos 10,00 MT (1000 centavos)")
+		}
+	}
+
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE users
+		SET require_pin_normal = COALESCE($2, require_pin_normal),
+		    require_pin_card   = COALESCE($3, require_pin_card),
+		    require_pin_nfc    = COALESCE($4, require_pin_nfc),
+		    nfc_tap_enabled    = COALESCE($5, nfc_tap_enabled),
+		    require_pin_on_tap = COALESCE($6, require_pin_on_tap),
+		    limit_normal_cents = COALESCE($7, limit_normal_cents),
+		    limit_card_cents   = COALESCE($8, limit_card_cents),
+		    limit_nfc_cents    = COALESCE($9, limit_nfc_cents),
+		    updated_at         = NOW()
+		WHERE id = $1
+	`,
+		userID,
+		req.RequirePinNormal,
+		req.RequirePinCard,
+		req.RequirePinNFC,
+		req.NFCTapEnabled,
+		req.RequirePinOnTap,
+		req.LimitNormalCents,
+		req.LimitCardCents,
+		req.LimitNFCCents,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("falha ao atualizar limites e preferências de PIN: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, errors.New("utilizador não encontrado")
+	}
+
+	return s.GetTxPinSettings(ctx, userID)
+}
+
+// EnforceOperationPinAndLimit valida o bloqueio temporário anti-brute-force no Redis, os limites por categoria
+// (NORMAL, CARD, NFC) e a exigência de PIN (sempre obrigatório acima de 1.500,00 MT = 150.000 centavos).
+func (s *TopupService) EnforceOperationPinAndLimit(ctx context.Context, redisClient *redis.Client, userID, opCategory string, amountCents int64, providedPin string) error {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return errors.New("user_id obrigatório")
+	}
+	if amountCents <= 0 {
+		return errors.New("valor da operação inválido")
+	}
+
+	rdb := redisClient
+	if rdb == nil {
+		rdb = s.redis
+	}
+
+	lockKey := "pin_lock:" + userID
+	failKey := "pin_fail:" + userID
+
+	// 1. Verificar se o PIN do utilizador está bloqueado temporariamente no Redis
+	if rdb != nil {
+		if exists, err := rdb.Exists(ctx, lockKey).Result(); err == nil && exists > 0 {
+			return &PinCheckError{
+				Code:    "PIN_LOCKED",
+				Message: "PIN bloqueado temporariamente por 15 minutos devido a tentativas inválidas",
+			}
+		}
+	}
+
+	// 2. Carregar definições de limites e preferências de PIN do utilizador
+	settings, err := s.GetTxPinSettings(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	cat := strings.ToUpper(strings.TrimSpace(opCategory))
+	if cat == "" {
+		cat = "NORMAL"
+	}
+
+	var limitCents int64
+	var requirePinPref bool
+	var pinType string
+	var catLabel string
+
+	switch cat {
+	case "NORMAL":
+		limitCents = settings.LimitNormalCents
+		requirePinPref = settings.RequirePinNormal
+		pinType = "SEND"
+		catLabel = "operações normais"
+	case "CARD":
+		limitCents = settings.LimitCardCents
+		requirePinPref = settings.RequirePinCard
+		pinType = "CARD"
+		catLabel = "cartão virtual"
+	case "NFC":
+		limitCents = settings.LimitNFCCents
+		requirePinPref = settings.RequirePinNFC
+		pinType = "TX"
+		catLabel = "aproximação (NFC)"
+	default:
+		return fmt.Errorf("categoria de operação inválida: %s", opCategory)
+	}
+
+	// 3. Validar limite personalizado da categoria
+	if amountCents > limitCents {
+		return &PinCheckError{
+			Code: "LIMIT_EXCEEDED",
+			Message: fmt.Sprintf(
+				"Valor (%s) excede o seu limite configurado para %s (%s)",
+				formatMTCents(amountCents),
+				catLabel,
+				formatMTCents(limitCents),
+			),
+		}
+	}
+
+	// 4. Determinar exigência de PIN: acima de 1.500,00 MT (150.000 centavos) é SEMPRE obrigatório
+	pinRequired := requirePinPref
+	if amountCents > MandatoryPinThresholdCents {
+		pinRequired = true
+	}
+	if !pinRequired {
+		return nil
+	}
+
+	// 5. Validar PIN fornecido
+	providedPin = strings.TrimSpace(providedPin)
+	if providedPin == "" {
+		return &PinCheckError{
+			Code:    "PIN_REQUIRED",
+			Message: "Confirme a operação com o seu PIN de segurança de 4 dígitos",
+		}
+	}
+
+	if !settings.HasTxPin && !settings.HasSendPin && !settings.HasCardPin && !settings.HasUSSDPin {
+		return &PinCheckError{
+			Code:    "PIN_REQUIRED",
+			Message: "Configure primeiro o seu PIN de segurança de 4 dígitos nas definições de segurança",
+		}
+	}
+
+	valid, err := s.VerifyTxPin(ctx, userID, pinType, providedPin)
+	if err != nil {
+		return err
+	}
+
+	if !valid {
+		if rdb != nil {
+			pipe := rdb.TxPipeline()
+			incrCmd := pipe.Incr(ctx, failKey)
+			pipe.Expire(ctx, failKey, 15*time.Minute)
+			_, _ = pipe.Exec(ctx)
+			if incrCmd.Val() >= 5 {
+				_ = rdb.Set(ctx, lockKey, "1", 15*time.Minute).Err()
+				_ = rdb.Del(ctx, failKey).Err()
+				return &PinCheckError{
+					Code:    "PIN_LOCKED",
+					Message: "PIN bloqueado temporariamente por 15 minutos devido a tentativas inválidas",
+				}
+			}
+		}
+		return &PinCheckError{
+			Code:    "PIN_INVALID",
+			Message: "PIN de segurança inválido",
+		}
+	}
+
+	if rdb != nil {
+		_ = rdb.Del(ctx, failKey).Err()
+	}
+	return nil
 }
 
 // VerifyTxPin valida o PIN de 4 dígitos seguindo a ordem de fallback:

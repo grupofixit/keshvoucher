@@ -19,11 +19,63 @@ interface PendingCardRequest {
   created_at: string;
 }
 
+/**
+ * Emite alerta sonoro suave de 2 tons (Web Audio API) + vibração háptica
+ * quando chega um novo pedido pendente de aprovação do Cartão Virtual.
+ */
+function notifyNewCardApprovalAlert(): void {
+  if (typeof window === 'undefined') return;
+
+  try {
+    navigator.vibrate?.([120, 60, 120]);
+  } catch {
+    // Vibração indisponível ou bloqueada pelo navegador
+  }
+
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const notes = [
+      { freq: 523.25, start: 0, duration: 0.14 }, // C5
+      { freq: 783.99, start: 0.13, duration: 0.24 }, // G5
+    ];
+
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+
+      gain.gain.setValueAtTime(0.0001, now + note.start);
+      gain.gain.exponentialRampToValueAtTime(0.11, now + note.start + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.duration);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.duration + 0.02);
+    }
+
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 600);
+  } catch {
+    // Autoplay bloqueado pelo navegador — silenciar erro
+  }
+}
+
 export const GlobalCardApprovalModal: React.FC = () => {
   const { token, refreshProfile } = useAuth();
   const [activeRequest, setActiveRequest] = useState<PendingCardRequest | null>(null);
   const dismissedIdsRef = useRef<Set<string>>(new Set());
   const decidingRef = useRef<boolean>(false);
+  const lastAlertedRequestIdRef = useRef<string | null>(null);
 
   const pollPending = useCallback(async () => {
     if (!token || decidingRef.current) return;
@@ -50,12 +102,35 @@ export const GlobalCardApprovalModal: React.FC = () => {
       setActiveRequest(null);
       return;
     }
+
     void pollPending();
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void pollPending();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void pollPending();
     }, 3000);
-    return () => clearInterval(timer);
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(timer);
+    };
   }, [token, pollPending]);
+
+  // Tocar chime suave de 2 tons + vibrar apenas quando chegar um NOVO pedido pendente (ID diferente)
+  useEffect(() => {
+    if (!activeRequest?.id) return;
+    if (activeRequest.id !== lastAlertedRequestIdRef.current) {
+      lastAlertedRequestIdRef.current = activeRequest.id;
+      notifyNewCardApprovalAlert();
+    }
+  }, [activeRequest?.id]);
 
   const handleDecide = async (decision: 'APPROVED' | 'DECLINED', pin?: string) => {
     if (!activeRequest || !token) return;

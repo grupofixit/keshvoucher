@@ -659,3 +659,34 @@
   - Removido o popup que ficava cortado dentro do `DashboardHeader` com `backdrop-blur`.
   - Ao clicar em qualquer notificação, o utilizador é direcionado para `/transactions/[id]` via `router.push(...)` com pré-carregamento instantâneo via `sessionStorage`.
   - `tsc --noEmit` no `web-portal/` passou com **0 erros**.
+
+
+---
+
+## 29. Blindagem P0, Limites de PIN Personalizáveis (> 1.500 MT), Layout v2 (Home, My Pocket, Contactos, QR 120s + NFC, Pay Bill Demo, Grupos N-02 & Escrow P2P N-03)
+
+### [2026-12-24] — Orquestrador Principal + 4 Agentes Especialistas (Execução Paralela Guiada por `skills/`)
+- [x] **Blindagem P0 Backend & Contratos (`backend/internal/httputil/errors.go`, `cmd/server/main.go`, `sdk-js/`)**:
+  - Criado pacote `internal/httputil` com códigos de erro estáveis (`INSUFFICIENT_FUNDS`, `PIN_REQUIRED`, `PIN_INVALID`, `PIN_LOCKED`, `LIMIT_EXCEEDED`, `VOUCHER_EXPIRED`, `RATE_LIMITED`, `FORBIDDEN`, etc.).
+  - Corrigidos IDORs financeiros em `/vouchers/gift`, `/vouchers/issue-locked` e `/agent/sub-agents/float-transfer` + ownership check em `/wallet/transactions/{id}/tracking`.
+  - Fechado bypass de pagamento em `/vas/bundles/purchase` (exige KeshPin + rate limit), protegido `/arcade/spin` (JWT + rate limit) e `/pos/float` (JWT + `AGENT_POS`/`SUPER_ADMIN`).
+  - Alinhados contratos JSON em `/handshake/transfer` (`recipient_identifier` & `receiver_identifier`, `new_balance_cents`), `/fees/calculate` (`amount_cents` & `gross_amount_cents`) e TTL de proximidade (3 min).
+  - Corrigido XSS no Widget Drop-in (`sdk-js/src/widget.ts` com DOM/escaping seguro + `X-Idempotency-Key`) e `crypto.timingSafeEqual` em `sdk-js/src/server.ts`.
+- [x] **Motor de Limites Personalizados & PIN de Segurança (`backend/internal/topup/security_pins.go`, `UserProfileSection.tsx`)**:
+  - Novas colunas em `users`: `require_pin_normal`, `require_pin_card`, `require_pin_nfc`, `limit_normal_cents`, `limit_card_cents`, `limit_nfc_cents` (+ `ussd_pin_hash VARCHAR(255)` e seeds em bcrypt).
+  - `EnforceOperationPinAndLimit`: valida limites configurados pelo utilizador, exige **sempre PIN acima de `1.500,00 MT` (`150000` centavos)** por padrão e aplica lockout Redis de 15 min após 5 falhas (`PUT /api/v1/security/tx-pin/limits`).
+- [x] **Migrações SQL & Sincronização do `Database Model.md` (`backend/internal/database/migrations.go`)**:
+  - 7 novas tabelas criadas: `contacts`, `wallet_groups`, `wallet_group_members`, `group_withdraw_requests`, `escrow_orders`, `bill_providers` (8 fornecedores demo de Moçambique) e `bill_payments`.
+  - Constraints expandidas: `wallets.owner_type` (`+'GROUP'`), `vouchers.voucher_type` (`+'EVENT_TICKET'`, `+'COUPON'`) e `ledger_transactions.tx_type` (`+'GROUP_DEPOSIT'`, `+'GROUP_WITHDRAWAL'`, `+'ESCROW_LOCK'`, `+'ESCROW_RELEASE'`, `+'ESCROW_REFUND'`, `+'BILL_PAYMENT'`).
+- [x] **Resiliência Frontend & Extras (`web-portal/lib/api.ts`, `lib/http.ts`, `AuthContext.tsx`, `AuthLoginScreen.tsx`, `GlobalCardApprovalModal.tsx`, `app/transactions/[id]/page.tsx`)**:
+  - `toCents()` sem ponto flutuante, cliente HTTP centralizado (`401` single-flight refresh, `429` cooldown, reutilização de `X-Idempotency-Key`), `balanceStatus` + `hideBalance` sincronizado com `DashboardHeader` (`64px`) e Sidebar (`260px`).
+  - Guard de produção (`NODE_ENV !== 'production'`) em `switch-persona`, som/vibração no pedido de Cartão Virtual e download de **Comprovativo em PNG** via Canvas HTML5 em `/transactions/[id]`.
+- [x] **Novos Módulos & Ecrãs Layout v2 (`backend/internal/topup/*`, `voucher/pocket.go`, `web-portal/components/*`)**:
+  - **Início (`HomeDashboardSection.tsx`)**: Saldo, Quick Actions, banner Arcade (`spins > 0`), **Quick Send com os 6 últimos destinatários `CONSUMER`** (`GET /api/v1/wallet/recent-recipients` — exclui Agentes e Merchants), KeshPins ativos e últimas transações.
+  - **My Pocket (`MyPocketSection.tsx`, `N-07` & `N-08`)**: `/api/v1/vouchers/pocket`, `/mark-used` e `/hot-cancel-request` com alerta de expiração ≤ 7 dias.
+  - **Contactos (`ContactsSection.tsx`, `N-04`)** & **QR Dinâmico 120s (`N-10`) + NFC preservado (`StorePaymentSection.tsx`)**: `/api/v1/contacts/*` e `GET /api/v1/users/me/payment-qr`.
+  - **Pay Bill em Modo Demo (`PayBillDemoSection.tsx`, `N-05`)**: `/api/v1/bills/providers`, `/lookup` e `/pay` (Credelec EDM 20 dígitos, FIPAG, DStv/GOtv/Zap, Vodacom/Movitel/TMcel).
+  - **Carteiras de Grupo (`GroupsSection.tsx`, `N-02`)**: `/api/v1/groups/*` (regras `ALL` vs `APPROVAL_REQUIRED`).
+  - **Escrow P2P (`EscrowP2PSection.tsx`, `N-03`)**: `/api/v1/escrows/*` (`FUNDED` → `RELEASED` / `DISPUTED` / `REFUNDED`).
+  - **Quotas & Payment Links (`pillars.go`, `N-11`)**: `GET /api/v1/wallet/cashout/quota` (2 gratuitos/mês até 1.000 MT para KYC verificado) e Payment Links liberados para `CONSUMER` KYC até 5.000 MT.
+  - `go test ./...`, `kesh_server.exe` e `tsc --noEmit` passaram com **0 erros**.

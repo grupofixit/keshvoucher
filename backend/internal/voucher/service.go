@@ -116,7 +116,7 @@ func (s *VoucherService) IssueVoucher(ctx context.Context, p IssueVoucherParams)
 		p.VoucherType = "STANDARD_KESH"
 	}
 	switch p.VoucherType {
-	case "STANDARD_KESH", "GIFT_CARD", "BET_PAYOUT", "PROMO_REWARD":
+	case "STANDARD_KESH", "GIFT_CARD", "BET_PAYOUT", "PROMO_REWARD", "EVENT_TICKET", "COUPON":
 	default:
 		return nil, fmt.Errorf("tipo de voucher inválido: %s", p.VoucherType)
 	}

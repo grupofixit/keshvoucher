@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS users (
     email VARCHAR(150) UNIQUE,
     phone_number VARCHAR(20) UNIQUE NOT NULL,
     password_hash VARCHAR(255),
-    ussd_pin_hash VARCHAR(64),
+    ussd_pin_hash VARCHAR(255),
     bi_number VARCHAR(30),
     birth_date VARCHAR(20),
     role VARCHAR(30) NOT NULL DEFAULT 'CONSUMER' CHECK (role IN ('SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'DEVELOPER', 'AUDITOR', 'CONSUMER')),
@@ -50,7 +50,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS username_customized BOOLEAN NOT NULL 
 ALTER TABLE users ADD COLUMN IF NOT EXISTS kesh_id VARCHAR(30) UNIQUE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS bi_number VARCHAR(30);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS birth_date VARCHAR(20);
-ALTER TABLE users ADD COLUMN IF NOT EXISTS ussd_pin_hash VARCHAR(64);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS ussd_pin_hash VARCHAR(255);
+ALTER TABLE users ALTER COLUMN ussd_pin_hash TYPE VARCHAR(255);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS failed_login_attempts INT NOT NULL DEFAULT 0;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS locked_until TIMESTAMPTZ;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at TIMESTAMPTZ;
@@ -60,6 +61,12 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_send_hash VARCHAR(255);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_card_hash VARCHAR(255);
 ALTER TABLE users ADD COLUMN IF NOT EXISTS nfc_tap_enabled BOOLEAN NOT NULL DEFAULT TRUE;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS require_pin_on_tap BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS require_pin_normal BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS require_pin_card BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS require_pin_nfc BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS limit_normal_cents BIGINT NOT NULL DEFAULT 10000000;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS limit_card_cents BIGINT NOT NULL DEFAULT 5000000;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS limit_nfc_cents BIGINT NOT NULL DEFAULT 150000;
 ALTER TABLE users ALTER COLUMN email DROP NOT NULL;
 ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL;
 
@@ -96,7 +103,7 @@ CREATE TABLE IF NOT EXISTS wallets (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID REFERENCES users(id),
     owner_name VARCHAR(150) NOT NULL,
-    owner_type VARCHAR(30) NOT NULL CHECK (owner_type IN ('SYSTEM_ESCROW', 'AGENT', 'MERCHANT', 'CONSUMER', 'PROMO_ISSUER', 'SYSTEM_REVENUE')),
+    owner_type VARCHAR(30) NOT NULL CHECK (owner_type IN ('SYSTEM_ESCROW', 'AGENT', 'MERCHANT', 'CONSUMER', 'PROMO_ISSUER', 'SYSTEM_REVENUE', 'GROUP')),
     phone_number VARCHAR(20) UNIQUE,
     balance_cents BIGINT NOT NULL DEFAULT 0 CHECK (balance_cents >= 0),
     currency VARCHAR(10) NOT NULL DEFAULT 'MZN',
@@ -128,7 +135,7 @@ CREATE TABLE IF NOT EXISTS vouchers (
     serial_number VARCHAR(32) UNIQUE NOT NULL,
     pin_hash VARCHAR(64) UNIQUE NOT NULL,
     masked_pin VARCHAR(25) NOT NULL,
-    voucher_type VARCHAR(30) NOT NULL CHECK (voucher_type IN ('STANDARD_KESH', 'GIFT_CARD', 'BET_PAYOUT', 'PROMO_REWARD')),
+    voucher_type VARCHAR(30) NOT NULL CHECK (voucher_type IN ('STANDARD_KESH', 'GIFT_CARD', 'BET_PAYOUT', 'PROMO_REWARD', 'EVENT_TICKET', 'COUPON')),
     initial_amount_cents BIGINT NOT NULL CHECK (initial_amount_cents > 0),
     remaining_amount_cents BIGINT NOT NULL CHECK (remaining_amount_cents >= 0),
     status VARCHAR(20) NOT NULL CHECK (status IN ('ACTIVE', 'REDEEMED', 'SPLIT', 'FROZEN', 'CANCELLED', 'EXPIRED')),
@@ -239,7 +246,10 @@ ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
 ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'DEVELOPER', 'AUDITOR', 'CONSUMER'));
 
 ALTER TABLE wallets DROP CONSTRAINT IF EXISTS wallets_owner_type_check;
-ALTER TABLE wallets ADD CONSTRAINT wallets_owner_type_check CHECK (owner_type IN ('SYSTEM_ESCROW', 'AGENT', 'MERCHANT', 'CONSUMER', 'PROMO_ISSUER', 'SYSTEM_REVENUE'));
+ALTER TABLE wallets ADD CONSTRAINT wallets_owner_type_check CHECK (owner_type IN ('SYSTEM_ESCROW', 'AGENT', 'MERCHANT', 'CONSUMER', 'PROMO_ISSUER', 'SYSTEM_REVENUE', 'GROUP'));
+
+ALTER TABLE vouchers DROP CONSTRAINT IF EXISTS vouchers_voucher_type_check;
+ALTER TABLE vouchers ADD CONSTRAINT vouchers_voucher_type_check CHECK (voucher_type IN ('STANDARD_KESH', 'GIFT_CARD', 'BET_PAYOUT', 'PROMO_REWARD', 'EVENT_TICKET', 'COUPON'));
 
 ALTER TABLE checkout_sessions DROP CONSTRAINT IF EXISTS checkout_sessions_status_check;
 ALTER TABLE checkout_sessions ADD CONSTRAINT checkout_sessions_status_check CHECK (status IN ('PENDING', 'PROCESSING', 'COMPLETED', 'EXPIRED', 'FAILED'));
@@ -253,8 +263,125 @@ ALTER TABLE ledger_transactions ADD CONSTRAINT ledger_transactions_tx_type_check
     'VOUCHER_MERGE', 'VOUCHER_MERGE_TO_WALLET', 'STORE_PAYMENT_TOKEN', 'MERCHANT_TOPUP_PARTNER',
     'SUBAGENT_FLOAT_TRANSFER', 'BATCH_VOUCHER_ISSUE',
     'BREAKAGE_REVENUE', 'WALLET_CASHOUT', 'SUPPLIER_PAYMENT',
-    'CARD_PAYMENT_APPROVED', 'HANDSHAKE_TRANSFER', 'STORE_TOKEN_REFUND'
+    'CARD_PAYMENT_APPROVED', 'HANDSHAKE_TRANSFER', 'STORE_TOKEN_REFUND',
+    'GROUP_DEPOSIT', 'GROUP_WITHDRAWAL', 'ESCROW_LOCK', 'ESCROW_RELEASE', 'ESCROW_REFUND', 'BILL_PAYMENT'
 ));
+
+-- 26. Contactos & Favoritos P2P do Utilizador
+CREATE TABLE IF NOT EXISTS contacts (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    contact_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    display_name VARCHAR(150) NOT NULL,
+    identifier VARCHAR(80) NOT NULL,
+    phone_number VARCHAR(20),
+    kesh_id VARCHAR(30),
+    is_favorite BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(user_id, identifier)
+);
+CREATE INDEX IF NOT EXISTS idx_contacts_user ON contacts(user_id, is_favorite DESC, display_name ASC);
+
+-- 27. Grupos & Carteiras Partilhadas (Xitique / Família / Amigos / Trabalho)
+CREATE TABLE IF NOT EXISTS wallet_groups (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    wallet_id UUID NOT NULL REFERENCES wallets(id) ON DELETE RESTRICT,
+    creator_user_id UUID NOT NULL REFERENCES users(id),
+    name VARCHAR(120) NOT NULL,
+    group_type VARCHAR(30) NOT NULL DEFAULT 'FAMILY' CHECK (group_type IN ('FAMILY','FRIENDS','WORK','OTHER')),
+    withdraw_rule VARCHAR(30) NOT NULL DEFAULT 'APPROVAL_REQUIRED' CHECK (withdraw_rule IN ('ALL','APPROVAL_REQUIRED')),
+    invite_code VARCHAR(20) UNIQUE NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_groups_creator ON wallet_groups(creator_user_id);
+CREATE INDEX IF NOT EXISTS idx_wallet_groups_wallet ON wallet_groups(wallet_id);
+
+-- 28. Membros das Carteiras de Grupo
+CREATE TABLE IF NOT EXISTS wallet_group_members (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    group_id UUID NOT NULL REFERENCES wallet_groups(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role VARCHAR(20) NOT NULL DEFAULT 'MEMBER' CHECK (role IN ('OWNER','ADMIN','MEMBER')),
+    status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE','PENDING')),
+    joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE(group_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_wallet_group_members_user ON wallet_group_members(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_wallet_group_members_group ON wallet_group_members(group_id, status);
+
+-- 29. Pedidos de Levantamento de Carteiras de Grupo
+CREATE TABLE IF NOT EXISTS group_withdraw_requests (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    group_id UUID NOT NULL REFERENCES wallet_groups(id) ON DELETE CASCADE,
+    requester_user_id UUID NOT NULL REFERENCES users(id),
+    amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+    purpose TEXT DEFAULT '',
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','APPROVED','DECLINED')),
+    decided_by_user_id UUID REFERENCES users(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    decided_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_group_withdraw_req_group_status ON group_withdraw_requests(group_id, status, created_at DESC);
+
+-- 30. Encomendas com Pagamento Protegido (Escrow P2P / Comércio Seguro)
+CREATE TABLE IF NOT EXISTS escrow_orders (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    buyer_user_id UUID NOT NULL REFERENCES users(id),
+    buyer_wallet_id UUID NOT NULL REFERENCES wallets(id),
+    seller_user_id UUID NOT NULL REFERENCES users(id),
+    seller_wallet_id UUID NOT NULL REFERENCES wallets(id),
+    amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+    title VARCHAR(150) NOT NULL,
+    conditions TEXT DEFAULT '',
+    status VARCHAR(20) NOT NULL DEFAULT 'CREATED' CHECK (status IN ('CREATED','FUNDED','RELEASED','DISPUTED','REFUNDED')),
+    dispute_reason TEXT DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_escrow_orders_buyer ON escrow_orders(buyer_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_escrow_orders_seller ON escrow_orders(seller_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_escrow_orders_status ON escrow_orders(status, created_at DESC);
+
+-- 31. Catálogo de Fornecedores de Serviços & Contas (Bill Pay Moçambique)
+CREATE TABLE IF NOT EXISTS bill_providers (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    code VARCHAR(40) UNIQUE NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    category VARCHAR(40) NOT NULL,
+    account_label VARCHAR(80) NOT NULL,
+    min_cents BIGINT NOT NULL DEFAULT 1000,
+    max_cents BIGINT NOT NULL DEFAULT 5000000,
+    fee_cents BIGINT NOT NULL DEFAULT 0,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+INSERT INTO bill_providers (code, name, category, account_label) VALUES
+    ('EDM_CREDELEC', 'Credelec EDM', 'Energia', 'Nº Contador 11 dígitos'),
+    ('FIPAG_AGUA', 'FIPAG Água', 'Água', 'Nº Contrato'),
+    ('DSTV_MZ', 'DStv Moçambique', 'TV', 'Smartcard'),
+    ('GOTV_MZ', 'GOtv Moçambique', 'TV', 'IUC'),
+    ('ZAP_TV', 'ZAP Satélite', 'TV', 'Cartão ZAP'),
+    ('VODACOM_AIRTIME', 'Recarga Vodacom', 'Telecom', 'Telemóvel 84/85'),
+    ('MOVITEL_AIRTIME', 'Recarga Movitel', 'Telecom', 'Telemóvel 86/87'),
+    ('TMCEL_AIRTIME', 'Recarga TMcel', 'Telecom', 'Telemóvel 82/83')
+ON CONFLICT (code) DO NOTHING;
+
+-- 32. Registo de Pagamentos de Contas e Serviços (Bill Payments)
+CREATE TABLE IF NOT EXISTS bill_payments (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id),
+    wallet_id UUID NOT NULL REFERENCES wallets(id),
+    provider_code VARCHAR(40) NOT NULL,
+    account_number VARCHAR(60) NOT NULL,
+    customer_name VARCHAR(150) NOT NULL,
+    amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
+    fee_cents BIGINT NOT NULL DEFAULT 0,
+    receipt_token VARCHAR(80) NOT NULL,
+    ledger_tx_id UUID REFERENCES ledger_transactions(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_bill_payments_user_created ON bill_payments(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_bill_payments_wallet_created ON bill_payments(wallet_id, created_at DESC);
 
 -- 23. Protocolo Handshake de Duas Fases para Transferências e Pagamentos Seguros
 CREATE TABLE IF NOT EXISTS tx_handshakes (
@@ -561,6 +688,9 @@ CREATE INDEX IF NOT EXISTS idx_deposit_codes_status_expires ON deposit_codes(sta
 CREATE INDEX IF NOT EXISTS idx_user_sessions_user_revoked ON user_sessions(user_id, revoked_at);
 CREATE INDEX IF NOT EXISTS idx_topup_orders_wallet_created ON topup_orders(wallet_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_topup_orders_status_expires ON topup_orders(status, expires_at);
+CREATE INDEX IF NOT EXISTS idx_vouchers_issued_by_wallet ON vouchers(issued_by_wallet_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_vouchers_buyer_phone ON vouchers(buyer_phone);
+CREATE INDEX IF NOT EXISTS idx_vouchers_recipient_phone ON vouchers(recipient_phone);
 `
 
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool, voucherSecret string) error {
@@ -693,8 +823,11 @@ func seedDevUser(ctx context.Context, pool *pgxpool.Pool) error {
 		return err
 	}
 
-	hPin := sha256.Sum256([]byte("1234"))
-	pinHex := hex.EncodeToString(hPin[:])
+	hashPin, err := bcrypt.GenerateFromPassword([]byte("1234"), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	pinHash := string(hashPin)
 
 	var devUserID string
 	err = pool.QueryRow(ctx, `
@@ -708,7 +841,7 @@ func seedDevUser(ctx context.Context, pool *pgxpool.Pool) error {
 		    status = 'ACTIVE',
 		    updated_at = NOW()
 		RETURNING id
-	`, string(hashPw), pinHex).Scan(&devUserID)
+	`, string(hashPw), pinHash).Scan(&devUserID)
 
 	if err != nil {
 		err = pool.QueryRow(ctx, `
@@ -722,7 +855,7 @@ func seedDevUser(ctx context.Context, pool *pgxpool.Pool) error {
 			    updated_at = NOW()
 			WHERE username = 'dev' OR email = 'dev@grupofixit.co.mz' OR phone_number = '+258840000000'
 			RETURNING id
-		`, string(hashPw), pinHex).Scan(&devUserID)
+		`, string(hashPw), pinHash).Scan(&devUserID)
 		if err != nil {
 			return fmt.Errorf("falha ao criar/atualizar utilizador dev: %w", err)
 		}
@@ -756,8 +889,11 @@ func seedConsumerAndRevenue(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 
 	// 2. Consumidor Carlos Matsinhe (+258841234567, USSD PIN 1234, 450 MT de Saldo)
-	hPin := sha256.Sum256([]byte("1234"))
-	pinHex := hex.EncodeToString(hPin[:])
+	hashPin, err := bcrypt.GenerateFromPassword([]byte("1234"), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	pinHash := string(hashPin)
 	hashPw, _ := bcrypt.GenerateFromPassword([]byte("KeshUser2026!"), bcrypt.DefaultCost)
 
 	var consumerID string
@@ -771,7 +907,7 @@ func seedConsumerAndRevenue(ctx context.Context, pool *pgxpool.Pool) error {
 		    status = 'ACTIVE',
 		    updated_at = NOW()
 		RETURNING id;
-	`, string(hashPw), pinHex).Scan(&consumerID)
+	`, string(hashPw), pinHash).Scan(&consumerID)
 
 	if err == nil && consumerID != "" {
 		_, _ = pool.Exec(ctx, `
