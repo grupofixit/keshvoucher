@@ -808,3 +808,8 @@
 - **Frontend (`StorePaymentSection.tsx`, `GlobalNfcChargeModal.tsx`, `PinConfirmModal.tsx`)**:
   - `StorePaymentSection` emite `kesh:nfc-radar-active` enquanto `Pagar → NFC / Aproximar` está ativo, fazendo o `GlobalNfcChargeModal` abrir imediatamente o popup de cobrança com PIN.
   - `PinConfirmModal` atualizado para `z-[135]` (acima do modal horizontal do Cartão Virtual `z-[95]`/`z-[100]`).
+
+## [2026-12-25] Atualização da Documentação e Guia de Deploy AlmaLinux
+- Criado `docs/DEPLOY_ALMALINUX.md` com o guia completo de produção em AlmaLinux + cPanel (`systemd` para backend porta `9000` e frontend porta `3000`, Apache Reverse Proxy HTTP/HTTPS preservando `/.well-known/`, PostgreSQL 16 `uuid-ossp`/`kesh_owner`/`kesh_app`, criação de `SUPER_ADMIN` e script `/opt/keshvoucher/deploy.sh`).
+- Atualizado `docs/API_DOCUMENTATION.md` com a Secção 20 (Grupos KeshPin/PIN/beneficiário, NFC bidirecional & cobrança POS, e revisão administrativa de registos).
+- Atualizado `README.md` com índice de toda a documentação e instruções de desenvolvimento/deploy.

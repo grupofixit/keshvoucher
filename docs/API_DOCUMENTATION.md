@@ -596,3 +596,27 @@ Todas as rotas exigem `Authorization: Bearer <token>` (e `SUPER_ADMIN` nas muta�
 - `GET /api/v1/bills/providers` *(Pública)* — Lista os 8 fornecedores demo de Moçambique (`EDM_CREDELEC`, `FIPAG_AGUA`, `DSTV_MZ`, `GOTV_MZ`, `ZAP_TV`, `VODACOM_AIRTIME`, `MOVITEL_AIRTIME`, `TMCEL_AIRTIME`).
 - `POST /api/v1/bills/lookup` *(JWT)* — Valida contador/contrato/número em modo demo (`{ "provider_code": "EDM_CREDELEC", "account_number": "14253647586" }`).
 - `POST /api/v1/bills/pay` *(JWT + `X-Idempotency-Key`)* — Debita a carteira e emite recibo/token realista (ex.: token Credelec de 20 dígitos).
+
+
+---
+
+## 20. Atualizações Recentes (Grupos com KeshPin/PIN, NFC Bidirecional & Cobrança POS, Revisão de Registos Admin)
+
+### 20.1. Depósitos em Carteiras de Grupo (PIN Obrigatório, Beneficiário e KeshPin)
+- `POST /api/v1/groups/{id}/deposit` *(JWT + `X-Idempotency-Key`)* — Exige obrigatoriamente `pin` (4 dígitos) em qualquer valor; aceita `for_member_user_id` opcional para contribuir em nome de outro membro do grupo (com notificação ao beneficiário).
+- `POST /api/v1/groups/{id}/deposit-voucher` *(JWT + `X-Idempotency-Key`)* — Deposita diretamente na carteira do grupo usando um KeshPin de 16 dígitos (`{ "kesh_pin": "XXXX-XXXX-XXXX-XXXX", "amount_cents": 20000, "purpose": "Quota", "for_member_user_id": "..." }`), com suporte automático a **Split/Troco** (devolve novo KeshPin de troco ligado à conta de quem efetuou a queima).
+
+### 20.2. NFC Bidirecional & Cobrança POS por Aproximação
+- `GET /api/v1/proximity/receive/active` *(JWT)* — Devolve a sessão `RECEIVE` `WAITING` ativa do utilizador (se existir).
+- `POST /api/v1/proximity/sessions/{id}/cancel` *(JWT)* — Cancela imediatamente uma sessão `WAITING` do utilizador.
+- `POST /api/v1/proximity/send-offer` *(JWT)* — Cria sessão `mode = 'SEND'` (`{ "amount_cents": 15000, "purpose": "...", "pin": "1234" }`) para tela animada de scan de envio.
+- `GET /api/v1/proximity/senders` *(JWT)* — Lista sessões `SEND` ativas para aceite imediato na tela **Receber**.
+- `POST /api/v1/proximity/accept-send` *(JWT + `X-Idempotency-Key`)* — Recetor aceita uma oferta `SEND` (`{ "send_session_id": "..." }`) concluindo o Handshake.
+- `POST /api/v1/proximity/charge` *(JWT: `AGENT_POS`, `MERCHANT_ADMIN`, `SUPER_ADMIN` aprovados)* — Cria cobrança POS aberta (`mode = 'CHARGE'`) com nome do estabelecimento (`display_name`) e nome do agente (`operator_name`).
+- `GET /api/v1/proximity/charges?active=1` *(JWT)* — Devolve cobranças POS ativas quando o cliente tem NFC ativo (sessão `RECEIVE`/`SEND` ou radar aberto).
+- `POST /api/v1/proximity/charges/{id}/accept` *(JWT + `X-Idempotency-Key`)* — Cliente confirma a cobrança com `{ "pin": "1234" }` (reserva atómica `WAITING -> PROCESSING` contra débito duplo).
+- `POST /api/v1/proximity/charges/{id}/reject` *(JWT)* — Cliente recusa a cobrança e notifica o estabelecimento.
+
+### 20.3. Verificação e Aprovação de Registos pelo Administrador
+- `GET /api/v1/admin/registrations?status=PENDING|APPROVED|REJECTED&role=&q=&limit=50` *(JWT: `SUPER_ADMIN`, `AUDITOR`)* — Lista pedidos de registo de clientes, agentes e comerciantes com contadores por estado.
+- `POST /api/v1/admin/registrations/{userId}/decide` *(JWT: `SUPER_ADMIN`)* — Aprova (`APPROVED`, ativa conta e atribui selo) ou recusa (`REJECTED`, exige `note`, suspende conta e revoga sessões).
