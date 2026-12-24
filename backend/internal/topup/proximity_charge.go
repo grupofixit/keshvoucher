@@ -70,8 +70,8 @@ func (s *TopupService) StartProximityCharge(ctx context.Context, userID, walletI
 }
 
 // ListPendingProximityCharges devolve as cobranças POS ativas visíveis para um utilizador.
-// Só são devolvidas se o utilizador tiver o NFC ativo (sessão RECEIVE em espera) e nfc_tap_enabled.
-func (s *TopupService) ListPendingProximityCharges(ctx context.Context, userID, walletID string) ([]ProximitySession, error) {
+// São devolvidas quando o utilizador tem NFC ativo (sessão RECEIVE/SEND em espera ou radar ativo) e nfc_tap_enabled.
+func (s *TopupService) ListPendingProximityCharges(ctx context.Context, userID, walletID string, radarActive bool) ([]ProximitySession, error) {
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE proximity_sessions
 		SET status = 'EXPIRED'
@@ -87,17 +87,20 @@ func (s *TopupService) ListPendingProximityCharges(ctx context.Context, userID, 
 		  AND ps.status = 'WAITING'
 		  AND ps.expires_at > NOW()
 		  AND ps.wallet_id::TEXT <> $2
-		  AND EXISTS (
-		      SELECT 1 FROM proximity_sessions me
-		      WHERE me.user_id = $1::UUID AND me.mode = 'RECEIVE'
-		        AND me.status = 'WAITING' AND me.expires_at > NOW()
+		  AND (
+		      $3 = TRUE
+		      OR EXISTS (
+		          SELECT 1 FROM proximity_sessions me
+		          WHERE me.user_id = $1::UUID AND me.mode IN ('RECEIVE', 'SEND')
+		            AND me.status = 'WAITING' AND me.expires_at > NOW()
+		      )
 		  )
 		  AND EXISTS (
 		      SELECT 1 FROM users u WHERE u.id = $1::UUID AND COALESCE(u.nfc_tap_enabled, TRUE) = TRUE
 		  )
 		ORDER BY ps.created_at DESC
 		LIMIT 5
-	`, strings.TrimSpace(userID), strings.TrimSpace(walletID))
+	`, strings.TrimSpace(userID), strings.TrimSpace(walletID), radarActive)
 	if err != nil {
 		return nil, fmt.Errorf("erro ao listar cobranças por aproximação: %w", err)
 	}

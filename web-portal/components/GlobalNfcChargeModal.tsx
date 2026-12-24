@@ -40,11 +40,13 @@ export const GlobalNfcChargeModal: React.FC = () => {
   const dismissedIdsRef = useRef<Set<string>>(new Set());
   const busyRef = useRef(false);
   const lastAlertedIdRef = useRef<string | null>(null);
+  const radarActiveRef = useRef(false);
 
   const pollCharges = useCallback(async () => {
     if (!token || busyRef.current) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/charges`, {
+      const qs = radarActiveRef.current ? '?active=1' : '';
+      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/charges${qs}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) return;
@@ -67,11 +69,20 @@ export const GlobalNfcChargeModal: React.FC = () => {
       return;
     }
     void pollCharges();
+    const onRadarToggle = (e: Event) => {
+      const active = Boolean((e as CustomEvent<boolean>).detail);
+      radarActiveRef.current = active;
+      if (active) void pollCharges();
+    };
+    window.addEventListener('kesh:nfc-radar-active', onRadarToggle);
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void pollCharges();
-    }, 3000);
-    return () => clearInterval(timer);
+    }, 2500);
+    return () => {
+      window.removeEventListener('kesh:nfc-radar-active', onRadarToggle);
+      clearInterval(timer);
+    };
   }, [token, pollCharges]);
 
   useEffect(() => {

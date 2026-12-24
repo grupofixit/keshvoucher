@@ -1760,7 +1760,8 @@ func main() {
 
 			px.Get("/charges", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
-				list, err := topupSvc.ListPendingProximityCharges(r.Context(), claims.UserID, claims.WalletID)
+				radarActive := r.URL.Query().Get("active") == "1"
+				list, err := topupSvc.ListPendingProximityCharges(r.Context(), claims.UserID, claims.WalletID, radarActive)
 				if err != nil {
 					writeJSONError(w, http.StatusInternalServerError, err.Error())
 					return

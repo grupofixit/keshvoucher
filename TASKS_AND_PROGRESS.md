@@ -800,3 +800,11 @@
   - Adicionada aba `Verificar Contas` (`verifications`) para `SUPER_ADMIN` e aviso `AccountReviewBanner` para contas pendentes/recusadas.
   - Adicionado `NfcChargeTerminal` no modo Receber para agentes/comerciantes/admins e `GlobalNfcChargeModal` no layout global para exibir popup de pagamento (estabelecimento + agente + PIN + Rejeitar) sempre que o cliente ativa NFC (em `Receber (QR / NFC)` ou ao clicar no Cartão Virtual).
 - **Verificações**: `tsc --noEmit` (`0`), `go vet` + `go build -o kesh_server.exe ./cmd/server/...` (`0`), e suite E2E (`30 PASS / 0 FAIL`).
+
+## [2026-12-25] Correção de Descoberta NFC (RECEIVE + CHARGE) e Popup no Radar Ativo
+- **Backend (`handshake.go`, `proximity_charge.go`, `main.go`)**:
+  - `ListActiveProximityReceivers` passa a incluir sessões `mode IN ('RECEIVE', 'CHARGE')` com `operator_name`, e `SendProximityPayment` aceita pagar sessões `CHARGE` pelo valor exato da cobrança.
+  - `ListPendingProximityCharges` (`GET /api/v1/proximity/charges?active=1`) passa a devolver cobranças quando o cliente tem sessão `RECEIVE` ou `SEND` ativa OU está com o radar NFC aberto (`active=1`).
+- **Frontend (`StorePaymentSection.tsx`, `GlobalNfcChargeModal.tsx`, `PinConfirmModal.tsx`)**:
+  - `StorePaymentSection` emite `kesh:nfc-radar-active` enquanto `Pagar → NFC / Aproximar` está ativo, fazendo o `GlobalNfcChargeModal` abrir imediatamente o popup de cobrança com PIN.
+  - `PinConfirmModal` atualizado para `z-[135]` (acima do modal horizontal do Cartão Virtual `z-[95]`/`z-[100]`).

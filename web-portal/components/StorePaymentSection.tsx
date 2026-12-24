@@ -456,13 +456,22 @@ export const StorePaymentSection: React.FC = () => {
   }, [token]);
 
   useEffect(() => {
-    if (!radarActive || payMethod !== 'radar' || mode !== 'pay' || !token) return;
+    const isRadarLive = radarActive && payMethod === 'radar' && mode === 'pay' && Boolean(token);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('kesh:nfc-radar-active', { detail: isRadarLive }));
+    }
+    if (!isRadarLive) return;
     void loadNearbyReceivers();
     const timer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void loadNearbyReceivers();
-    }, 3000);
-    return () => clearInterval(timer);
+    }, 2500);
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('kesh:nfc-radar-active', { detail: false }));
+      }
+      clearInterval(timer);
+    };
   }, [radarActive, payMethod, mode, token, loadNearbyReceivers]);
 
   // Polling ao vivo da sessão de receção por aproximação (Meu QR -> Receber, pausado quando document.hidden)

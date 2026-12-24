@@ -592,12 +592,12 @@ func (s *TopupService) ListActiveProximityReceivers(ctx context.Context, exclude
 	`)
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT ps.id, ps.session_code, ps.user_id, ps.wallet_id, ps.display_name, ps.role, ps.mode,
-		       ps.amount_cents, COALESCE(ps.purpose,''), ps.status, ps.matched_tx_id, ps.expires_at, ps.created_at
+		SELECT ps.id, ps.session_code, ps.user_id, ps.wallet_id, ps.display_name, COALESCE(ps.operator_name, ''),
+		       ps.role, ps.mode, ps.amount_cents, COALESCE(ps.purpose,''), ps.status, ps.matched_tx_id, ps.expires_at, ps.created_at
 		FROM proximity_sessions ps
 		JOIN users u ON u.id = ps.user_id
 		WHERE ps.status = 'WAITING'
-		  AND ps.mode = 'RECEIVE'
+		  AND ps.mode IN ('RECEIVE', 'CHARGE')
 		  AND ps.expires_at > NOW()
 		  AND COALESCE(u.nfc_tap_enabled, TRUE) = TRUE
 		  AND ($1 = '' OR ps.wallet_id::TEXT <> $1)
@@ -613,7 +613,7 @@ func (s *TopupService) ListActiveProximityReceivers(ctx context.Context, exclude
 	for rows.Next() {
 		var ps ProximitySession
 		if err := rows.Scan(
-			&ps.ID, &ps.SessionCode, &ps.UserID, &ps.WalletID, &ps.DisplayName,
+			&ps.ID, &ps.SessionCode, &ps.UserID, &ps.WalletID, &ps.DisplayName, &ps.OperatorName,
 			&ps.Role, &ps.Mode, &ps.AmountCents, &ps.Purpose, &ps.Status,
 			&ps.MatchedTxID, &ps.ExpiresAt, &ps.CreatedAt,
 		); err != nil {
@@ -715,10 +715,12 @@ func (s *TopupService) SendProximityPayment(ctx context.Context, payerUserID, pa
 	if ps.Status != "WAITING" {
 		return nil, fmt.Errorf("esta sessão de aproximação já não está disponível (estado: %s)", ps.Status)
 	}
-	if ps.Mode != "RECEIVE" {
-		return nil, errors.New("esta sessão não está em modo de recebimento")
+	if ps.Mode != "RECEIVE" && ps.Mode != "CHARGE" {
+		return nil, errors.New("esta sessão não está em modo de recebimento ou cobrança")
 	}
-	if amountCents <= 0 {
+	if ps.Mode == "CHARGE" && ps.AmountCents > 0 {
+		amountCents = ps.AmountCents
+	} else if amountCents <= 0 {
 		amountCents = ps.AmountCents
 	}
 	purpose = strings.TrimSpace(purpose)
