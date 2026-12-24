@@ -88,7 +88,6 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
           id: 'card' as TabType,
           label: 'Cartão Virtual',
           icon: CreditCard,
-          badge: 'NFC Tap',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
         {

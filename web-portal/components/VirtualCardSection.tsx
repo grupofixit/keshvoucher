@@ -406,8 +406,80 @@ export const VirtualCardSection: React.FC = () => {
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Fullscreen Landscape Horizontal Modal state
+  // Fullscreen Landscape Horizontal Modal state + Auto NFC session
   const [isLandscapeOpen, setIsLandscapeOpen] = useState(false);
+  const [cardNfcSession, setCardNfcSession] = useState<{
+    id: string;
+    session_code: string;
+    status: string;
+    received_amount_cents?: number;
+    sender_name?: string;
+  } | null>(null);
+  const [activatingCardNfc, setActivatingCardNfc] = useState(false);
+
+  const openCardActiveView = async () => {
+    setIsLandscapeOpen(true);
+    if (!token || !card || card.status !== 'ACTIVE') return;
+    setActivatingCardNfc(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/receive`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          amount_cents: 0,
+          purpose: 'Cartão Virtual NFC (Adição/Redução)',
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setCardNfcSession(data.session || data);
+      }
+    } catch {
+      // ignore background activation failure
+    } finally {
+      setActivatingCardNfc(false);
+    }
+  };
+
+  const closeCardActiveView = () => {
+    const sid = cardNfcSession?.id;
+    const status = cardNfcSession?.status;
+    setIsLandscapeOpen(false);
+    setCardNfcSession(null);
+    if (sid && status === 'WAITING' && token) {
+      fetch(`${API_BASE_URL}/api/v1/proximity/sessions/${encodeURIComponent(sid)}/cancel`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    if (!isLandscapeOpen || !cardNfcSession?.id || cardNfcSession.status !== 'WAITING' || !token) {
+      return;
+    }
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/api/v1/proximity/sessions/${encodeURIComponent(cardNfcSession.id)}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          setCardNfcSession(data);
+          if (data.status === 'COMPLETED') {
+            refreshProfile();
+          }
+        }
+      } catch {
+        // ignore polling error
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [isLandscapeOpen, cardNfcSession?.id, cardNfcSession?.status, token, refreshProfile]);
 
   // Horizontal card tooltip banner (first 5 views only)
   const [showHorizTip, setShowHorizTip] = useState(false);
@@ -847,7 +919,6 @@ export const VirtualCardSection: React.FC = () => {
             onClick={() => {
               setTab('charge');
               setFeedback(null);
-              loadNearbyCards();
             }}
             className={`flex-1 py-3.5 px-2 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition ${
               tab === 'charge'
@@ -855,7 +926,7 @@ export const VirtualCardSection: React.FC = () => {
                 : 'text-slate-500 hover:text-slate-700'
             }`}
           >
-            <ScanLine className="w-4 h-4" /> Cobrar / NFC
+            <ScanLine className="w-4 h-4" /> Cobrar Cartão
           </button>
         </div>
 
@@ -921,18 +992,18 @@ export const VirtualCardSection: React.FC = () => {
                     </div>
                   )}
 
-                  {/* PayPal/Stripe-Grade Interactive Metallic Card (click → Fullscreen Landscape) */}
+                  {/* PayPal/Stripe-Grade Interactive Metallic Card (click → Ativa NFC + Modo Horizontal) */}
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => setIsLandscapeOpen(true)}
+                    onClick={() => void openCardActiveView()}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        setIsLandscapeOpen(true);
+                        void openCardActiveView();
                       }
                     }}
-                    title="Toque no cartão para abrir em modo horizontal"
+                    title="Toque no cartão para ativar para pagamentos/recebimentos"
                     className={`group relative rounded-3xl p-5 sm:p-7 text-white shadow-2xl overflow-hidden cursor-pointer transition-all duration-300 hover:scale-[1.015] hover:shadow-emerald-950/30 aspect-[1.586/1] flex flex-col justify-between ${
                       card.status === 'FROZEN'
                         ? 'bg-gradient-to-br from-slate-700 via-slate-800 to-slate-900 border border-slate-500/40 opacity-90'
@@ -1278,75 +1349,6 @@ export const VirtualCardSection: React.FC = () => {
                 </div>
               </div>
 
-              {/* Lista de Cartões Próximos (NFC / Tap) */}
-              <div className="border-t border-slate-100 pt-5">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <div>
-                    <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 flex items-center gap-2">
-                      <Radio className="w-4 h-4 text-emerald-600 animate-pulse" />
-                      Cartões Próximos (NFC / Tap)
-                    </h3>
-                    <p className="text-[11px] text-slate-500">
-                      Nomes parcialmente mascarados por privacidade. Toque em <strong>Cobrar</strong> para preencher automaticamente.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={loadNearbyCards}
-                    disabled={loadingNearby}
-                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1.5 transition"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${loadingNearby ? 'animate-spin' : ''}`} />
-                    Procurar
-                  </button>
-                </div>
-
-                {nearbyCards.length === 0 ? (
-                  <div className="rounded-2xl bg-slate-50 border border-dashed border-slate-200 py-6 px-4 text-center text-xs text-slate-500">
-                    Nenhum cartão NFC ativo encontrado por perto de momento.
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {nearbyCards.map((nc) => {
-                      const badge = getVerificationBadgeInfo(nc.verification_badge);
-                      const displayName = nc.masked_name
-                        ? nc.masked_name
-                        : maskFullName('Cliente Kesh');
-                      return (
-                        <div
-                          key={nc.card_id}
-                          className="rounded-2xl bg-slate-50 hover:bg-emerald-50/50 border border-slate-200/80 hover:border-emerald-300 p-3.5 flex items-center justify-between gap-3 transition"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-extrabold text-slate-900 truncate">
-                                {displayName}
-                              </span>
-                              {badge && (
-                                <BadgeCheck
-                                  className="w-3.5 h-3.5 text-emerald-600 shrink-0"
-                                  aria-label={badge.label}
-                                />
-                              )}
-                            </div>
-                            <p className="text-[10px] font-mono text-slate-500 mt-0.5 truncate">
-                              {nc.barcode_value} • {nc.account_type || nc.role}
-                            </p>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => handleQuickChargeNearby(nc)}
-                            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black flex items-center gap-1 shrink-0 transition"
-                          >
-                            <Zap className="w-3 h-3" /> Cobrar
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
             </div>
           )}
         </div>
@@ -1359,11 +1361,11 @@ export const VirtualCardSection: React.FC = () => {
           role="dialog"
           aria-modal="true"
           aria-label="Cartão Virtual em Ecrã Inteiro Horizontal"
-          onClick={() => setIsLandscapeOpen(false)}
+          onClick={closeCardActiveView}
         >
           <button
             type="button"
-            onClick={() => setIsLandscapeOpen(false)}
+            onClick={closeCardActiveView}
             className="fixed top-4 right-4 z-[100] w-12 h-12 rounded-full bg-white hover:bg-emerald-300 text-slate-950 border-2 border-slate-900/20 shadow-2xl flex items-center justify-center transition active:scale-95"
             aria-label="Fechar ecrã inteiro"
             title="Fechar (Esc)"
@@ -1476,10 +1478,37 @@ export const VirtualCardSection: React.FC = () => {
               />
               <p className="text-[11px] text-slate-500">
                 Estado NFC Tap:{' '}
-                <strong className={pinSettings?.nfc_tap_enabled ? 'text-emerald-700' : 'text-slate-700'}>
-                  {pinSettings?.nfc_tap_enabled ? 'Pronto para aproximação' : 'Desativado no perfil'}
+                <strong className={card.status === 'ACTIVE' ? 'text-emerald-700' : 'text-rose-700'}>
+                  {card.status !== 'ACTIVE'
+                    ? 'Cartão congelado'
+                    : activatingCardNfc
+                    ? 'A ativar radar do cartão...'
+                    : cardNfcSession?.status === 'COMPLETED'
+                    ? `Recebido +${formatMT(cardNfcSession.received_amount_cents || 0)} MT`
+                    : cardNfcSession
+                    ? `Ativo (${cardNfcSession.session_code}) — Pronto para receber/pagar`
+                    : 'Pronto para aproximação'}
                 </strong>
               </p>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void openCardActiveView()}
+                  disabled={card.status !== 'ACTIVE' || activatingCardNfc}
+                  className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black transition disabled:opacity-50"
+                >
+                  + Receber NFC
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleFreeze}
+                  disabled={togglingFreeze}
+                  className="py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black transition disabled:opacity-50"
+                >
+                  {card.status === 'FROZEN' ? 'Ativar Cartão' : 'Congelar'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

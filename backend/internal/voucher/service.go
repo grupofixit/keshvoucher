@@ -447,12 +447,16 @@ func (s *VoucherService) RedeemVoucher(ctx context.Context, p RedeemVoucherParam
 
 	// 8. Lógica de Resgate Total vs Split (Troco)
 	if voucher.RemainingAmountCents == p.AmountCents {
-		// Resgate Total Completo
+		// Resgate Total Completo (vincula recipient_phone se ainda não estiver associado)
 		_, err = tx.Exec(ctx, `
 			UPDATE vouchers
-			SET status = 'REDEEMED', remaining_amount_cents = 0, redeemed_at = $1
-			WHERE id = $2
-		`, now, voucher.ID)
+			SET status = 'REDEEMED',
+			    redeemed_cents = redeemed_cents + remaining_amount_cents,
+			    remaining_amount_cents = 0,
+			    redeemed_at = $1,
+			    recipient_phone = COALESCE(NULLIF(recipient_phone, ''), NULLIF($2, ''))
+			WHERE id = $3
+		`, now, strings.TrimSpace(p.CustomerPhone), voucher.ID)
 		if err != nil {
 			return nil, fmt.Errorf("falha ao queimar voucher: %w", err)
 		}
@@ -465,23 +469,28 @@ func (s *VoucherService) RedeemVoucher(ctx context.Context, p RedeemVoucherParam
 		wasSplit = true
 		changeAmountCents := voucher.RemainingAmountCents - p.AmountCents
 
-		// Marcar voucher original como SPLIT
+		// Marcar voucher original como SPLIT preservando conservação contabilística
 		_, err = tx.Exec(ctx, `
 			UPDATE vouchers
-			SET status = 'SPLIT', remaining_amount_cents = 0, redeemed_at = $1
-			WHERE id = $2
-		`, now, voucher.ID)
+			SET status = 'SPLIT',
+			    redeemed_cents = redeemed_cents + $1,
+			    split_to_change_cents = split_to_change_cents + $2,
+			    remaining_amount_cents = 0,
+			    redeemed_at = $3,
+			    recipient_phone = COALESCE(NULLIF(recipient_phone, ''), NULLIF($4, ''))
+			WHERE id = $5
+		`, p.AmountCents, changeAmountCents, now, strings.TrimSpace(p.CustomerPhone), voucher.ID)
 		if err != nil {
 			return nil, fmt.Errorf("falha ao marcar voucher como split: %w", err)
 		}
 
-		// Gerar Novo Voucher para o Troco
+		// Gerar Novo Voucher para o Troco ligado à conta de quem queimou
 		changePinData, err := s.generator.GeneratePin()
 		if err != nil {
 			return nil, fmt.Errorf("falha ao gerar KeshPin de troco: %w", err)
 		}
 
-		changeRecipientPhone := p.CustomerPhone
+		changeRecipientPhone := strings.TrimSpace(p.CustomerPhone)
 		if changeRecipientPhone == "" && voucher.BuyerPhone != nil {
 			changeRecipientPhone = *voucher.BuyerPhone
 		}
@@ -498,8 +507,8 @@ func (s *VoucherService) RedeemVoucher(ctx context.Context, p RedeemVoucherParam
 			INSERT INTO vouchers (
 				serial_number, pin_hash, masked_pin, voucher_type, initial_amount_cents,
 				remaining_amount_cents, status, issued_by_wallet_id, parent_voucher_id,
-				recipient_phone, expires_at
-			) VALUES ($1, $2, $3, 'STANDARD_KESH', $4, $4, 'ACTIVE', $5, $6, $7, $8)
+				buyer_phone, recipient_phone, expires_at
+			) VALUES ($1, $2, $3, 'STANDARD_KESH', $4, $4, 'ACTIVE', $5, $6, NULLIF($7, ''), NULLIF($7, ''), $8)
 			RETURNING id
 		`, changePinData.SerialNumber, changePinData.PinHash, changePinData.MaskedPin,
 			changeAmountCents, originalIssuerWalletID, voucher.ID, changeRecipientPhone, changeExpiresAt).Scan(&changeVoucherID)
@@ -636,7 +645,14 @@ func (s *VoucherService) CancelVoucher(ctx context.Context, serial string, admin
 		return fmt.Errorf("impossível cancelar voucher com status: %s", voucher.Status)
 	}
 
-	_, err = tx.Exec(ctx, "UPDATE vouchers SET status = 'CANCELLED', remaining_amount_cents = 0, redeemed_at = NOW() WHERE id = $1", voucher.ID)
+	_, err = tx.Exec(ctx, `
+		UPDATE vouchers
+		SET status = 'CANCELLED',
+		    refunded_cents = refunded_cents + remaining_amount_cents,
+		    remaining_amount_cents = 0,
+		    redeemed_at = NOW()
+		WHERE id = $1
+	`, voucher.ID)
 	if err != nil {
 		return err
 	}
@@ -832,8 +848,15 @@ func (s *VoucherService) SplitVoucherIndependent(ctx context.Context, p Independ
 	changeAmountCents := voucher.RemainingAmountCents - p.SpendAmountCents
 	now := time.Now()
 
-	// 3. Marcar voucher original como SPLIT
-	_, err = tx.Exec(ctx, "UPDATE vouchers SET status = 'SPLIT', remaining_amount_cents = 0, redeemed_at = $1 WHERE id = $2", now, voucher.ID)
+	// 3. Marcar voucher original como SPLIT preservando conservação
+	_, err = tx.Exec(ctx, `
+		UPDATE vouchers
+		SET status = 'SPLIT',
+		    split_to_change_cents = split_to_change_cents + remaining_amount_cents,
+		    remaining_amount_cents = 0,
+		    redeemed_at = $1
+		WHERE id = $2
+	`, now, voucher.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -1003,10 +1026,13 @@ func (s *VoucherService) DepositVoucherToWallet(ctx context.Context, pin string,
 	depositAmount := v.RemainingAmountCents
 	now := time.Now()
 
-	// 3. Queimar voucher
+	// 3. Queimar voucher preservando conservação
 	_, err = tx.Exec(ctx, `
 		UPDATE vouchers
-		SET status = 'REDEEMED', remaining_amount_cents = 0, redeemed_at = $1
+		SET status = 'REDEEMED',
+		    redeemed_cents = redeemed_cents + remaining_amount_cents,
+		    remaining_amount_cents = 0,
+		    redeemed_at = $1
 		WHERE id = $2
 	`, now, v.ID)
 	if err != nil {

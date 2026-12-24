@@ -177,7 +177,10 @@ func (s *VoucherService) MergeVouchers(ctx context.Context, p MergeVouchersParam
 	// Marcar todos os vouchers de origem como SPLIT (saldo zerado)
 	tag, err := tx.Exec(ctx, `
 		UPDATE vouchers
-		SET status = 'SPLIT', remaining_amount_cents = 0, redeemed_at = $1
+		SET status = 'SPLIT',
+		    split_to_change_cents = split_to_change_cents + remaining_amount_cents,
+		    remaining_amount_cents = 0,
+		    redeemed_at = $1
 		WHERE id = ANY($2)
 	`, now, voucherIDs)
 	if err != nil {
@@ -623,7 +626,10 @@ func (s *VoucherService) VoidAgentVoucher(ctx context.Context, agentWalletID, se
 
 	_, err = tx.Exec(ctx, `
 		UPDATE vouchers
-		SET status = 'CANCELLED', remaining_amount_cents = 0, redeemed_at = NOW()
+		SET status = 'CANCELLED',
+		    refunded_cents = refunded_cents + remaining_amount_cents,
+		    remaining_amount_cents = 0,
+		    redeemed_at = NOW()
 		WHERE id = $1
 	`, v.ID)
 	if err != nil {

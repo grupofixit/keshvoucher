@@ -318,7 +318,10 @@ func (s *VoucherService) CommitHold(ctx context.Context, holdID, merchantWalletI
 	if v.RemainingAmountCents == holdAmountCents {
 		_, err = tx.Exec(ctx, `
 			UPDATE vouchers
-			SET status = 'REDEEMED', remaining_amount_cents = 0, redeemed_at = $1
+			SET status = 'REDEEMED',
+			    redeemed_cents = redeemed_cents + remaining_amount_cents,
+			    remaining_amount_cents = 0,
+			    redeemed_at = $1
 			WHERE id = $2
 		`, now, voucherID)
 		if err != nil {
@@ -330,9 +333,13 @@ func (s *VoucherService) CommitHold(ctx context.Context, holdID, merchantWalletI
 
 		_, err = tx.Exec(ctx, `
 			UPDATE vouchers
-			SET status = 'SPLIT', remaining_amount_cents = 0, redeemed_at = $1
-			WHERE id = $2
-		`, now, voucherID)
+			SET status = 'SPLIT',
+			    redeemed_cents = redeemed_cents + $1,
+			    split_to_change_cents = split_to_change_cents + $2,
+			    remaining_amount_cents = 0,
+			    redeemed_at = $3
+			WHERE id = $4
+		`, holdAmountCents, changeAmountCents, now, voucherID)
 		if err != nil {
 			return nil, fmt.Errorf("falha ao marcar voucher como SPLIT na liquidação 2PC: %w", err)
 		}

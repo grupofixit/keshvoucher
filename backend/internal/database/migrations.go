@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"fmt"
 	"log"
@@ -16,6 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/crypto/bcrypt"
 )
+
+//go:embed sql/002_verifiable_ledger.sql
+var verifiableLedgerSQL string
 
 const SchemaSQL = `
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
@@ -320,13 +324,19 @@ CREATE TABLE IF NOT EXISTS group_withdraw_requests (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     group_id UUID NOT NULL REFERENCES wallet_groups(id) ON DELETE CASCADE,
     requester_user_id UUID NOT NULL REFERENCES users(id),
+    requester_wallet_id UUID REFERENCES wallets(id),
     amount_cents BIGINT NOT NULL CHECK (amount_cents > 0),
     purpose TEXT DEFAULT '',
-    status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','APPROVED','DECLINED')),
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','APPROVED','DECLINED','REJECTED')),
     decided_by_user_id UUID REFERENCES users(id),
+    approver_user_id UUID REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     decided_at TIMESTAMPTZ
 );
+ALTER TABLE group_withdraw_requests ADD COLUMN IF NOT EXISTS requester_wallet_id UUID REFERENCES wallets(id);
+ALTER TABLE group_withdraw_requests ADD COLUMN IF NOT EXISTS approver_user_id UUID REFERENCES users(id);
+ALTER TABLE group_withdraw_requests DROP CONSTRAINT IF EXISTS group_withdraw_requests_status_check;
+ALTER TABLE group_withdraw_requests ADD CONSTRAINT group_withdraw_requests_status_check CHECK (status IN ('PENDING','APPROVED','DECLINED','REJECTED'));
 CREATE INDEX IF NOT EXISTS idx_group_withdraw_req_group_status ON group_withdraw_requests(group_id, status, created_at DESC);
 
 -- 30. Encomendas com Pagamento Protegido (Escrow P2P / Comércio Seguro)
@@ -386,8 +396,10 @@ CREATE TABLE IF NOT EXISTS bill_payments (
     fee_cents BIGINT NOT NULL DEFAULT 0,
     receipt_token VARCHAR(80) NOT NULL,
     ledger_tx_id UUID REFERENCES ledger_transactions(id),
+    status VARCHAR(20) NOT NULL DEFAULT 'COMPLETED',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE bill_payments ADD COLUMN IF NOT EXISTS status VARCHAR(20) NOT NULL DEFAULT 'COMPLETED';
 CREATE INDEX IF NOT EXISTS idx_bill_payments_user_created ON bill_payments(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_bill_payments_wallet_created ON bill_payments(wallet_id, created_at DESC);
 
@@ -709,6 +721,9 @@ func RunMigrationsWithEnv(ctx context.Context, pool *pgxpool.Pool, voucherSecret
 	log.Println("[MIGRATION] Verificando e aplicando esquema SQL da base de dados...")
 	if _, err := pool.Exec(ctx, SchemaSQL); err != nil {
 		return fmt.Errorf("falha ao executar migrações: %w", err)
+	}
+	if _, err := pool.Exec(ctx, verifiableLedgerSQL); err != nil {
+		return fmt.Errorf("falha ao aplicar núcleo financeiro verificável: %w", err)
 	}
 
 	// Garantir sempre as carteiras de sistema essenciais (SYSTEM_ESCROW / SYSTEM_REVENUE)

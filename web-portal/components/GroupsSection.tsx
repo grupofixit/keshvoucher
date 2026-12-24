@@ -123,6 +123,13 @@ export const GroupsSection: React.FC = () => {
 
   // Deposit / Withdraw inside group detail
   const [activeActionTab, setActiveActionTab] = useState<'deposit' | 'withdraw'>('deposit');
+  const [depositSource, setDepositSource] = useState<'WALLET' | 'VOUCHER'>('WALLET');
+  const [forMemberUserId, setForMemberUserId] = useState<string>('');
+  const [keshPinInput, setKeshPinInput] = useState<string>('');
+  const [voucherChangeResult, setVoucherChangeResult] = useState<{
+    pin: string;
+    serial: string;
+  } | null>(null);
   const [depositAmountMT, setDepositAmountMT] = useState<string>('200');
   const [depositNote, setDepositNote] = useState<string>('Contribuição para o grupo');
   const [depositIdempKey, setDepositIdempKey] = useState<string>(() =>
@@ -314,6 +321,7 @@ export const GroupsSection: React.FC = () => {
     setSubmittingOp(true);
     setErrorMsg(null);
     setSuccessMsg(null);
+    setVoucherChangeResult(null);
     try {
       const res = await fetch(
         `${API_BASE_URL}/api/v1/groups/${encodeURIComponent(groupDetail.id)}/deposit`,
@@ -328,7 +336,8 @@ export const GroupsSection: React.FC = () => {
             amount_cents: depositCents,
             purpose: depositNote.trim() || 'Depósito no grupo',
             note: depositNote.trim() || 'Depósito no grupo',
-            pin: pinValue || undefined,
+            pin: pinValue,
+            for_member_user_id: forMemberUserId || undefined,
           }),
         }
       );
@@ -348,6 +357,52 @@ export const GroupsSection: React.FC = () => {
     }
   };
 
+  const executeVoucherDeposit = async () => {
+    if (!token || !groupDetail) return;
+    setSubmittingOp(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setVoucherChangeResult(null);
+    try {
+      const cleanPin = keshPinInput.replace(/\D/g, '');
+      const res = await fetch(
+        `${API_BASE_URL}/api/v1/groups/${encodeURIComponent(groupDetail.id)}/deposit-voucher`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+            'X-Idempotency-Key': depositIdempKey,
+          },
+          body: JSON.stringify({
+            kesh_pin: cleanPin,
+            amount_cents: depositCents,
+            purpose: depositNote.trim() || 'Depósito KeshPin no grupo',
+            for_member_user_id: forMemberUserId || undefined,
+          }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.error || 'Não foi possível depositar com KeshPin.');
+      }
+      setDepositIdempKey(generateIdempotencyKey('grpdep'));
+      setKeshPinInput('');
+      if (data?.change_voucher?.issued && data?.change_voucher?.pin) {
+        setVoucherChangeResult({
+          pin: data.change_voucher.pin,
+          serial: data.change_voucher.serial_number || '',
+        });
+      }
+      setSuccessMsg(`Depositou ${formatMT(depositCents)} MT no grupo via KeshPin.`);
+      await Promise.all([loadGroupDetail(groupDetail.id), loadGroups(), refreshProfile()]);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Falha no depósito via KeshPin.');
+    } finally {
+      setSubmittingOp(false);
+    }
+  };
+
   const handleDepositSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -356,16 +411,21 @@ export const GroupsSection: React.FC = () => {
       setErrorMsg('Informe um valor válido em MT.');
       return;
     }
+    if (depositSource === 'VOUCHER') {
+      const cleanPin = keshPinInput.replace(/\D/g, '');
+      if (cleanPin.length !== 16) {
+        setErrorMsg('Informe um KeshPin válido de 16 dígitos.');
+        return;
+      }
+      void executeVoucherDeposit();
+      return;
+    }
     if (depositCents > balanceCents) {
       setErrorMsg('Saldo disponível insuficiente na sua carteira pessoal.');
       return;
     }
-    const needsPin = depositCents > 150000 || Boolean(pinPolicy?.require_pin_normal);
-    if (needsPin) {
-      setPinModalOpen(true);
-      return;
-    }
-    void executeDeposit('');
+    // Depósito em carteira de grupo exige sempre PIN de 4 dígitos
+    setPinModalOpen(true);
   };
 
   const handleWithdrawSubmit = async (e: React.FormEvent) => {
@@ -625,6 +685,48 @@ export const GroupsSection: React.FC = () => {
 
                 {activeActionTab === 'deposit' ? (
                   <form onSubmit={handleDepositSubmit} className="space-y-3.5">
+                    <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100">
+                      <button
+                        type="button"
+                        onClick={() => setDepositSource('WALLET')}
+                        className={`py-2 rounded-lg text-xs font-extrabold transition ${
+                          depositSource === 'WALLET'
+                            ? 'bg-white text-emerald-700 shadow-sm'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        Da Carteira (MT)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDepositSource('VOUCHER')}
+                        className={`py-2 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition ${
+                          depositSource === 'VOUCHER'
+                            ? 'bg-white text-emerald-700 shadow-sm'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        <span>Com KeshPin</span>
+                      </button>
+                    </div>
+
+                    {depositSource === 'VOUCHER' && (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-700 mb-1">
+                          KeshPin (16 dígitos)
+                        </label>
+                        <input
+                          type="text"
+                          value={keshPinInput}
+                          onChange={(e) => setKeshPinInput(e.target.value)}
+                          placeholder="XXXX-XXXX-XXXX-XXXX"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono font-bold text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          required
+                        />
+                      </div>
+                    )}
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -642,23 +744,60 @@ export const GroupsSection: React.FC = () => {
                       </div>
                       <div>
                         <label className="block text-xs font-bold text-slate-700 mb-1">
-                          Nota
+                          Contribuir para
                         </label>
-                        <input
-                          type="text"
-                          value={depositNote}
-                          onChange={(e) => setDepositNote(e.target.value)}
-                          placeholder="Ex: Quota mensal"
-                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                        />
+                        <select
+                          value={forMemberUserId}
+                          onChange={(e) => setForMemberUserId(e.target.value)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        >
+                          <option value="">Mim mesmo (Quota própria)</option>
+                          {groupDetail.members
+                            .filter((m) => m.user_id !== user?.id)
+                            .map((m) => (
+                              <option key={m.user_id} value={m.user_id}>
+                                {m.full_name || maskFullName(m.full_name || 'Membro')}
+                              </option>
+                            ))}
+                        </select>
                       </div>
                     </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Nota
+                      </label>
+                      <input
+                        type="text"
+                        value={depositNote}
+                        onChange={(e) => setDepositNote(e.target.value)}
+                        placeholder="Ex: Quota mensal"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                    </div>
+
+                    {voucherChangeResult && (
+                      <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                        <p className="font-extrabold">Troco gerado em novo KeshPin:</p>
+                        <p className="font-mono font-bold text-sm">{voucherChangeResult.pin}</p>
+                        {voucherChangeResult.serial && (
+                          <p className="text-[11px] text-amber-700">
+                            Série: {voucherChangeResult.serial}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
                     <button
                       type="submit"
                       disabled={submittingOp}
                       className="w-full min-h-[44px] py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shadow-md transition disabled:opacity-50"
                     >
-                      {submittingOp ? 'A depositar...' : 'Depositar'}
+                      {submittingOp
+                        ? 'A depositar...'
+                        : depositSource === 'VOUCHER'
+                        ? 'Depositar com KeshPin'
+                        : 'Depositar (Exige PIN)'}
                     </button>
                   </form>
                 ) : (

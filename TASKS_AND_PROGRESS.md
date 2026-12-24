@@ -720,3 +720,73 @@
 - [x] **UX & Unificação (`EscrowP2PSection.tsx`, `DashboardSidebar.tsx`, `AgentPOSTerminal.tsx`)**:
   - `"Escrow P2P"` renomeado para **`Garantia`** em toda a navegação e ecrã.
   - `AgentPOSTerminal.tsx` ganhou a 4.ª aba **`4. Serviços`** partilhando o mesmo catálogo `GET /api/v1/bills/providers` e `/api/v1/bills/pay` que `Pagamentos (Pay Bill)`.
+
+## [2026-12-24] Melhorias de Depósito em Carteiras de Grupo (PIN Obrigatório, Contribuição para Outro Membro e KeshPin)
+- **Backend (`backend/cmd/server/main.go`)**:
+  - `POST /api/v1/groups/{id}/deposit`: Passa a exigir obrigatoriamente o `pin` de 4 dígitos (`VerifyTxPin(..., "SEND", req.Pin)`) em qualquer depósito da carteira pessoal para o grupo (independentemente do valor ou política normal), mantendo a validação de limite (`EnforceOperationPinAndLimit`). Adicionado suporte opcional a `for_member_user_id` para contribuir em nome de outro membro do grupo (com registo no propósito da transação e notificação ao beneficiário).
+  - `POST /api/v1/groups/{id}/deposit-voucher`: Nova rota para depositar diretamente na carteira do grupo usando um `kesh_pin` de 16 dígitos via `voucherSvc.RedeemVoucher` (com `AllowSplitChange: true` para troco automático em novo KeshPin), suporte a `for_member_user_id` e notificações para depositante, dono do grupo e beneficiário.
+- **Frontend (`web-portal/components/GroupsSection.tsx`)**:
+  - Adicionado seletor de origem (`Da Carteira (MT)` vs `Com KeshPin`), seletor de beneficiário (`Contribuir para`: próprio ou outro membro do grupo), campo de KeshPin de 16 dígitos, exibição de troco gerado em novo KeshPin e abertura obrigatória do `PinConfirmModal` nos depósitos da carteira pessoal.
+
+## [2026-12-24] Fase 3: Núcleo Financeiro Verificável em Go (`backend/internal/accounting`)
+- Criado o pacote `backend/internal/accounting` com cabeçalho oficial Grupo FixIT:
+  - `money.go`: Tipo `Money` (`int64` centavos + `currency`), `Add`/`Sub` com deteção de overflow, `ComputeFeeBps` e `CalculateVATInclusive` com `math/big.Int` (`ROUNDING_V1_HALF_UP`), e `SplitLargestRemainder` (método dos maiores restos).
+  - `crypto.go`: `KeyRing` em memória (rotação por `key_id`), serialização canónica `KESH_POSTING_V1` + `HMAC-SHA256`, Árvore de Merkle de Somas (`BuildSumMerkleTree`) e assinatura/verificação `Ed25519` (`SignMerkleRoot`, `VerifyMerkleRootSignature`).
+  - `ledger.go`: `LedgerService.PostJournal` com idempotência escopada (`idempotency_records` + `request_hash`), lock ordenado por UUID (`SELECT ... FOR UPDATE`), verificação de MAC antes do débito, congelamento em caso de adulteração (`fn_freeze_account_tamper`), chamada exclusiva via `fn_post_journal` (`SECURITY DEFINER`), retry com backoff apenas para `SQLSTATE` `40001`/`40P01`/`55P03`, e `PickShardIndex` para sharding de contas quentes.
+  - `accounting_test.go`: Testes de IVA (`1500 -> 207 IVA / 1293 base`), conservação no maior-resto, overflow `int64`, deteção de adulteração HMAC/rotação de chaves e Árvore de Merkle + Ed25519.
+- `go test -v ./internal/accounting/...` e `go test ./...` passaram com 0 erros.
+
+## [2026-12-24] Fase 4: Verificadores, Extrato com Cursor e Suite de Testes
+- Criado `backend/internal/accounting/verify.go`:
+  - `GetBalance` (via `get_balance(conta, at)`), `GetStatement` (paginação por cursor em `account_seq` com saldo corrente), `VerifyAccount` (cadeia `HMAC-SHA256`, sequência contínua e congelamento `fn_freeze_account_tamper` em caso de adulteração), `VerifyJournal`, `VerifyTrialBalance`, `VerifyCustody` e `AnchorMerkleBatch` (Árvore de Merkle de Somas + assinatura Ed25519).
+- Criado `backend/internal/accounting/verify_integration_test.go`:
+  - `TestPropertyBasedConservationAndRounding` (2.000 sequências aleatórias), `TestConcurrent100DebitsNoDoubleSpend`, `TestSQLTamperAttacksBlockedOrDetected` (`UPDATE`/`DELETE`/`TRUNCATE` e adulteração de projeção) e `BenchmarkMoneySplitAndVAT`.
+- `TestPropertyBasedConservationAndRounding` e `BenchmarkMoneySplitAndVAT` (`3507 ns/op`, `640 B/op`) passaram; testes de integração PostgreSQL foram ignorados (`SKIP`) por `KESH_TEST_DATABASE_URL`/`DATABASE_URL` não estar definida no ambiente do teste.
+
+## [2026-12-24] Fase 2 Aplicada + Integração PostgreSQL Validada + Fase 5 (Migração e Runbook)
+- **DDL Aplicado (`backend/internal/database/sql/002_verifiable_ledger.sql`)**:
+  - Executado com `ON_ERROR_STOP=1` em `keshvoucher_db` (roles `kesh_owner`/`kesh_app`, `ledger_accounts`, `ledger_account_balances`, `idempotency_records`, `ledger_journals`, `ledger_postings`, `ledger_holds`, `ledger_checkpoints`, `merkle_batches`, `merkle_nodes`, `tamper_alerts`, triggers append-only, trigger deferred de balanço, `fn_post_journal`, `fn_freeze_account_tamper`, `get_balance`, `verify_trial_balance`, `verify_custody`).
+- **Testes de Integração PostgreSQL (`KESH_TEST_DATABASE_URL` em `keshvoucher_db`)**:
+  - `TestConcurrent100DebitsNoDoubleSpend`: **PASS** (3.07s — 100 goroutines concorrentes, 50 sucessos, 50 rejeições, saldo final 0, `account_seq` contínuo).
+  - `TestSQLTamperAttacksBlockedOrDetected`: **PASS** (0.39s — `UPDATE`, `DELETE` e `TRUNCATE` bloqueados com `P0001`; adulteração em `ledger_account_balances` detetada por `VerifyAccount` com congelamento `FROZEN_TAMPER`).
+  - `go test ./...`: **PASS** em todos os pacotes.
+- **Fase 5 (`docs/VERIFIABLE_LEDGER_MIGRATION_RUNBOOK.md`)**:
+  - Documentado plano em 6 fases (Criar -> Dual-Write -> Backfill/Abertura Maker-Checker -> Shadow Reconciliation -> Cutover de Leitura -> Retirar Antigo) com rollback em cada etapa, reconciliação externa (M-Pesa, e-Mola, mKesh, SIMOrede) e runbook de resposta a adulteração e rotação de chaves.
+
+## [2026-12-24] Correções Pós-Auditoria FinTech Aplicadas e Validadas
+- **`backend/internal/database/sql/002_verifiable_ledger.sql`**:
+  - Adicionadas funções `SECURITY DEFINER` pertencentes a `kesh_owner` com `GRANT EXECUTE` apenas para `kesh_app`: `fn_claim_idempotency`, `fn_complete_idempotency`, `fn_hold_funds`, `fn_release_hold`, `fn_commit_hold`, `fn_save_merkle_batch`, `fn_ensure_system_shard`, `fn_ensure_wallet_account`.
+  - Corrigido `fn_check_balance_non_negative` para validar `(NEW.posted_cents - NEW.held_cents) < 0` em trigger `BEFORE` (sem depender de coluna `GENERATED ALWAYS`).
+  - Adicionado `BEFORE TRUNCATE` em `ledger_checkpoints`, validação de moeda e `array_length(p_postings, 1) >= 2` em `fn_post_journal`, `HOLD_LIABILITY`/`ESCROW_LIABILITY` em `verify_custody`, e `ALTER TABLE/FUNCTION ... OWNER TO kesh_owner`.
+- **`backend/internal/database/migrations.go`**: Embutido `sql/002_verifiable_ledger.sql` via `//go:embed` em `RunMigrationsWithEnv`.
+- **`backend/internal/accounting/`**:
+  - `crypto.go`: Adicionadas `GenerateMerkleProof` e `VerifyMerkleProof` (testadas inclusive em folhas ímpares).
+  - `ledger.go`: `fn_claim_idempotency`/`fn_complete_idempotency`, normalização `strings.ToLower` de UUIDs, `HoldFunds`, `ReleaseHold`, `CommitHold`, `EnsureWalletAccount` e `EnsureSystemAccounts`.
+  - `verify.go`: `VerifyTrialBalance` com leitura `NUMERIC::TEXT` + `big.Int` e `AnchorMerkleBatch` persistindo nós em `merkle_nodes` via `fn_save_merkle_batch`.
+- **Verificação**: `002_verifiable_ledger.sql` aplicado em `keshvoucher_db`; todos os 9 testes de `internal/accounting` (incluindo `TestHoldReleaseAndCommitLifecycle`, `TestConcurrent100DebitsNoDoubleSpend` e `TestSQLTamperAttacksBlockedOrDetected`), `go test ./...` e `go build -o kesh_server.exe ./cmd/server/...` passaram com código de saída `0`.
+
+## [2026-12-24] Unificação e Melhoria do Fluxo NFC / Aproximação e Cartão Virtual
+- **Diagnóstico (`NFC & Proximity Systems Analyst`)**: Identificados split-brain entre `proximity_sessions` e `virtual_cards/nearby-nfc`, radar de envio que não arrancava automaticamente, payload incompleto no `GetProximitySessionStatus` (sem `sender_name`/`received_amount_cents`/`fingerprint`) e duplicação de NFC no menu e na aba `Cobrar / NFC`.
+- **Backend (`backend/internal/topup/handshake.go`, `backend/cmd/server/main.go`)**:
+  - `GetProximitySessionStatus`: passa a retornar `sender_name`, `received_amount_cents` e `fingerprint` a partir de `ledger_transactions` e `wallets` quando `status = 'COMPLETED'`.
+  - `ListActiveProximityReceivers`: valida `COALESCE(u.nfc_tap_enabled, TRUE) = TRUE`.
+  - Adicionadas rotas `GET /api/v1/proximity/receive/active` e `POST /api/v1/proximity/sessions/{id}/cancel` (`CancelProximitySession` / `GetActiveProximityReceiveSession`).
+- **Frontend (`StorePaymentSection.tsx`, `VirtualCardSection.tsx`, `DashboardSidebar.tsx`)**:
+  - Radar de envio em `StorePaymentSection.tsx` arranca automaticamente ao selecionar `NFC / Aproximar`.
+  - Receção NFC abre uma tela dedicada de espera em ecrã inteiro (`Aguardar Pagamento NFC`) com código da sessão, radar animado, cancelamento real no backend e recibo completo ao concluir (`+X,XX MT`, remetente e fingerprint), restaurando sessão ativa no mount.
+  - Removida a aba duplicada `Cobrar / NFC` e a lista `Cartões Próximos (NFC / Tap)` de `VirtualCardSection.tsx` (agora `Cobrar Cartão`) e removido o badge `NFC Tap` de `Cartão Virtual` em `DashboardSidebar.tsx`.
+  - Clicar no Cartão Virtual (`openCardActiveView`) ativa automaticamente uma sessão NFC no cartão para adição/recebimento com polling em tempo real e botões diretos no modal horizontal (`+ Receber NFC` e `Congelar`/`Ativar Cartão`).
+
+## [2026-12-24] Fluxo NFC Bidirecional Completo (Enviar com Scan Animado + Auto-Escuta & Aceite em Receber)
+- **Backend (`backend/internal/topup/handshake.go`, `backend/cmd/server/main.go`)**:
+  - Adicionados `StartProximitySend`, `ListActiveProximitySenders` e `AcceptProximitySend` + rotas `POST /api/v1/proximity/send-offer`, `GET /api/v1/proximity/senders` e `POST /api/v1/proximity/accept-send`.
+- **Frontend (`web-portal/components/StorePaymentSection.tsx`)**:
+  - Adicionado botão **`Enviar X MT por NFC`** no painel esquerdo de envio, com confirmação de PIN (quando aplicável) e abertura da **tela animada de scan** (`sendScanSession`) que procura recetores e permite também ao recetor aceitar diretamente.
+  - Na aba **`Receber (QR / NFC)`**, a escuta NFC arranca automaticamente ao abrir a aba e faz polling de `/api/v1/proximity/senders`, exibindo ofertas de envio a chegar com botão **`Receber`** imediato.
+
+## [2026-12-24] Correção de `chk_voucher_conservation` e Depósito KeshPin em Grupos
+- **Backend (`backend/internal/voucher/service.go`, `enterprise.go`, `merge_refund.go`, `pillars.go`, `pocket.go`)**:
+  - Atualizados todos os `UPDATE vouchers` de resgate (`REDEEMED`), fracionamento (`SPLIT`) e cancelamento (`CANCELLED`) para incrementar `redeemed_cents`, `split_to_change_cents` e `refunded_cents` antes de zerar `remaining_amount_cents`, preservando `chk_voucher_conservation`.
+  - Em `RedeemVoucher`, o voucher queimado e o novo KeshPin de troco gerado no Split passam a vincular `buyer_phone` / `recipient_phone` ao `CustomerPhone` de quem realizou o resgate/split (mesmo quando o PIN original foi emitido por outra conta ou agente).
+- **Backend (`backend/cmd/server/main.go`)**:
+  - Corrigida a query em `POST /api/v1/groups/{id}/deposit-voucher` para usar `g.wallet_id` e `g.creator_user_id` da tabela `wallet_groups`.

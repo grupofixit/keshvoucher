@@ -253,7 +253,8 @@ func (s *VoucherService) RecognizeBreakage(ctx context.Context, executedBy, idem
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE vouchers
-		SET remaining_amount_cents = 0
+		SET split_to_change_cents = split_to_change_cents + remaining_amount_cents,
+		    remaining_amount_cents = 0
 		WHERE id = ANY($1)
 	`, voucherIDs); err != nil {
 		return nil, fmt.Errorf("falha ao zerar saldo dos vouchers expirados: %w", err)

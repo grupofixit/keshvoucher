@@ -217,6 +217,7 @@ func (s *VoucherService) MarkVoucherUsed(ctx context.Context, walletID, userPhon
 	if _, err := tx.Exec(ctx, `
 		UPDATE vouchers
 		SET status = 'REDEEMED',
+		    redeemed_cents = redeemed_cents + remaining_amount_cents,
 		    remaining_amount_cents = 0,
 		    redeemed_at = $1
 		WHERE id = $2

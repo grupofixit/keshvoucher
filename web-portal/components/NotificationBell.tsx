@@ -248,6 +248,47 @@ export const NotificationBell: React.FC = () => {
     void fetchNotifications(true, cat);
   };
 
+  const isMonetaryNotification = (item: NotificationItem): boolean => {
+    const cat = (item.category || '').toUpperCase();
+    const title = (item.title || '').toLowerCase();
+    const msg = (item.message || '').toLowerCase();
+
+    // Excluir notificações informativas/administrativas que não movimentam saldo
+    if (
+      cat.includes('KYC') ||
+      cat.includes('VERIF') ||
+      cat.includes('SEC') ||
+      cat.includes('AUTH') ||
+      cat === 'GROUP_CREATED' ||
+      cat === 'GROUP_JOINED' ||
+      cat === 'ESCROW_DISPUTE' ||
+      title.includes('grupo criado') ||
+      title.includes('novo membro') ||
+      title.includes('cartão virtual emitido') ||
+      title.includes('perfil kyc') ||
+      title.includes('disputa') ||
+      title.includes('upgrade') ||
+      title.includes('bloqueio')
+    ) {
+      return false;
+    }
+
+    const hasMonetaryCat =
+      cat === 'TRANSACTION' ||
+      cat === 'TRANSACTION_SENT' ||
+      cat === 'TRANSACTION_RECEIVED' ||
+      cat === 'CREDIT' ||
+      cat === 'DEBIT' ||
+      cat === 'CARD_APPROVAL' ||
+      cat === 'HANDSHAKE' ||
+      cat === 'PROXIMITY' ||
+      cat.startsWith('GROUP_') ||
+      cat.startsWith('ESCROW_') ||
+      cat === 'BILL_PAYMENT';
+
+    return hasMonetaryCat && (msg.includes(' mt') || msg.includes('ksh-'));
+  };
+
   const handleSelectNotification = async (item: NotificationItem) => {
     setOpen(false);
     void handleMarkRead(item);
@@ -262,7 +303,7 @@ export const NotificationBell: React.FC = () => {
       notification_category: item.category,
     };
 
-    if (token) {
+    if (token && isMonetaryNotification(item)) {
       try {
         const res = await fetch(`${API_BASE_URL}/api/v1/wallet/transactions/detailed?limit=15`, {
           headers: { Authorization: `Bearer ${token}` },
@@ -275,21 +316,34 @@ export const NotificationBell: React.FC = () => {
             ? data.transactions
             : [];
           if (txList.length > 0) {
+            const fpMatch = item.message.match(/KSH-[A-F0-9]{8,}/i)?.[0]?.toUpperCase();
+            const amtMatch = item.message.match(/(\d+(?:[.,]\d{1,2})?)\s*MT/i)?.[1];
+            const parsedNotifCents = amtMatch
+              ? Math.round(Number(amtMatch.replace(',', '.')) * 100)
+              : null;
             const notifTs = new Date(item.created_at).getTime();
-            let closest: any = null;
-            let minDiff = 120000;
-            for (const tx of txList) {
-              const txTs = new Date(tx.created_at).getTime();
-              const diff = Math.abs(txTs - notifTs);
-              if (!Number.isNaN(diff) && diff < minDiff) {
-                minDiff = diff;
-                closest = tx;
+
+            let matched: any = null;
+            if (fpMatch) {
+              matched = txList.find(
+                (tx) => (tx.fingerprint || tx.tx_fingerprint || '').toUpperCase() === fpMatch
+              );
+            }
+            if (!matched && parsedNotifCents && parsedNotifCents > 0) {
+              let minDiff = 15000;
+              for (const tx of txList) {
+                const txTs = new Date(tx.created_at).getTime();
+                const diff = Math.abs(txTs - notifTs);
+                if (!Number.isNaN(diff) && diff < minDiff && tx.amount_cents === parsedNotifCents) {
+                  minDiff = diff;
+                  matched = tx;
+                }
               }
             }
-            if (closest) {
-              targetId = closest.id;
+            if (matched) {
+              targetId = matched.id;
               payload = {
-                ...closest,
+                ...matched,
                 notification_title: item.title,
                 notification_message: item.message,
                 notification_category: item.category,
