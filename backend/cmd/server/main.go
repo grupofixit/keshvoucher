@@ -182,7 +182,7 @@ func main() {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":    "healthy",
-			"timestamp": time.Now().UTC(),
+			"timestamp": time.Now(),
 			"version":   "2.0.0-production-ready",
 			"system":    "KeshVoucher Mozambique",
 		})

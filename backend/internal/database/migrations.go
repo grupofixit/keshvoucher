@@ -729,6 +729,11 @@ func RunMigrationsWithEnv(ctx context.Context, pool *pgxpool.Pool, voucherSecret
 	// Garantir sempre as carteiras de sistema essenciais (SYSTEM_ESCROW / SYSTEM_REVENUE)
 	_, _ = pool.Exec(ctx, `
 		INSERT INTO wallets (owner_name, owner_type, phone_number, balance_cents, currency)
+		VALUES ('Grupo FixIT Custódia Central (Escrow)', 'SYSTEM_ESCROW', '+258840000001', 0, 'MZN')
+		ON CONFLICT (phone_number) DO NOTHING;
+	`)
+	_, _ = pool.Exec(ctx, `
+		INSERT INTO wallets (owner_name, owner_type, phone_number, balance_cents, currency)
 		VALUES ('Grupo FixIT Receita Operacional (Taxas)', 'SYSTEM_REVENUE', '+258840000002', 0, 'MZN')
 		ON CONFLICT (phone_number) DO NOTHING;
 	`)
