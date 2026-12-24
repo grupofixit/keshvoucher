@@ -202,7 +202,12 @@ export default function TransactionDetailPage() {
   const dir = (tx?.direction || '').toUpperCase();
   const isIncoming = dir === 'CREDIT' || dir === 'IN';
   const rawCounterparty = tx?.counterparty || tx?.counterparty_name || '';
-  const counterpartyDisplay = formatCounterpartyDisplay(rawCounterparty, tx?.counterparty_role);
+  const isPrivateSender =
+    (tx?.counterparty_role || '').toUpperCase() === 'PRIVATE' ||
+    rawCounterparty === 'Pagamento Privado';
+  const counterpartyDisplay = isPrivateSender
+    ? 'Pagamento Privado (Emissor Oculto)'
+    : formatCounterpartyDisplay(rawCounterparty, tx?.counterparty_role);
 
   const senderLabel = isIncoming ? counterpartyDisplay : 'Eu';
   const receiverLabel = isIncoming ? 'Eu' : counterpartyDisplay;

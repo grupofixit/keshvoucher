@@ -5,6 +5,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useAuth } from './AuthContext';
 import { API_BASE_URL } from '../lib/api';
 import {
   Sparkles,
@@ -42,6 +43,7 @@ interface UserSpinStatus {
 }
 
 export const KeshArcade: React.FC = () => {
+  const { token, user, refreshProfile } = useAuth();
   const [activeTab, setActiveTab] = useState<'spin' | 'prizes_admin' | 'quiz'>('spin');
 
   // Spin & Win State
@@ -119,12 +121,18 @@ export const KeshArcade: React.FC = () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/arcade/prizes`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify(slots),
       });
       if (res.ok) {
         setSavePrizesMsg('Configuração dos 6 prémios do dia salva com sucesso!');
         setTimeout(() => setSavePrizesMsg(null), 4000);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setSavePrizesMsg(errData.error || 'Erro ao guardar configuração.');
       }
     } catch {
       setSavePrizesMsg('Erro ao guardar configuração.');
@@ -172,13 +180,21 @@ export const KeshArcade: React.FC = () => {
       return;
     }
 
+    if (!token) {
+      setSpinError('Sessão não autenticada. Inicie sessão para girar a roda.');
+      return;
+    }
+
     setIsSpinning(true);
 
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/arcade/spin`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_phone: userPhone }),
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ user_phone: user?.phone_number || userPhone }),
       });
 
       if (!res.ok) {
@@ -203,6 +219,7 @@ export const KeshArcade: React.FC = () => {
         setSpinResult(data);
         setIsSpinning(false);
         fetchSpinStatus();
+        void refreshProfile();
       }, 3500);
     } catch (err: any) {
       setIsSpinning(false);

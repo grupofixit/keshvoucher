@@ -7,6 +7,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import { PinConfirmModal } from './PinConfirmModal';
+import { RecipientAutocompleteInput } from './RecipientAutocompleteInput';
 import {
   API_BASE_URL,
   formatMT,
@@ -347,7 +348,7 @@ export const EscrowP2PSection: React.FC = () => {
           </div>
           <div>
             <h2 className="text-lg font-extrabold tracking-tight">
-              Escrow P2P • Compra & Venda Segura
+              Garantia • Compra & Venda Segura
             </h2>
             <p className="text-xs text-emerald-100/85">
               O valor fica retido na custódia Kesh e só é libertado ao vendedor quando confirmar a entrega.
@@ -385,17 +386,17 @@ export const EscrowP2PSection: React.FC = () => {
         <form onSubmit={handleCreateSubmit} className="kesh-surface p-5 space-y-4">
           <div className="flex items-center gap-2">
             <Plus className="w-4 h-4 text-emerald-600" />
-            <h3 className="text-sm font-extrabold text-slate-900">Criar & Financiar Escrow</h3>
+            <h3 className="text-sm font-extrabold text-slate-900">Criar Garantia</h3>
           </div>
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
               Vendedor (@user, Telefone ou ID Mãe)
             </label>
-            <input
-              type="text"
+            <RecipientAutocompleteInput
               value={sellerInput}
-              onChange={(e) => setSellerInput(e.target.value)}
+              onChange={(val) => setSellerInput(val)}
+              token={token}
               placeholder="Ex: @carlos, 841234567 ou 881920"
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 font-mono text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
               required

@@ -45,6 +45,7 @@ type DetailedTransaction struct {
 	Channel           string    `json:"channel"`
 	LocationHint      string    `json:"location_hint"`
 	Fingerprint       string    `json:"fingerprint"`
+	IsPrivate         bool      `json:"is_private"`
 	AmountCents       int64     `json:"amount_cents"`
 	FeeCents          int64     `json:"fee_cents"`
 	CreatedAt         time.Time `json:"created_at"`
@@ -406,6 +407,7 @@ func (s *TopupService) ListDetailedTransactions(ctx context.Context, walletID st
 		       COALESCE(lt.channel, 'WEB'),
 		       COALESCE(lt.location_hint, 'Moçambique'),
 		       COALESCE(lt.tx_fingerprint, ''),
+		       COALESCE(lt.is_private, FALSE),
 		       lt.amount_cents,
 		       lt.fee_cents,
 		       lt.created_at
@@ -436,11 +438,16 @@ func (s *TopupService) ListDetailedTransactions(ctx context.Context, walletID st
 			&tx.Channel,
 			&tx.LocationHint,
 			&tx.Fingerprint,
+			&tx.IsPrivate,
 			&tx.AmountCents,
 			&tx.FeeCents,
 			&tx.CreatedAt,
 		); err != nil {
 			return nil, err
+		}
+		if tx.IsPrivate && tx.Direction == "CREDIT" {
+			tx.Counterparty = "Pagamento Privado"
+			tx.CounterpartyRole = "PRIVATE"
 		}
 		if strings.TrimSpace(tx.Fingerprint) == "" {
 			tx.Fingerprint = computeTxFingerprint(tx.ID, tx.TxType, tx.AmountCents, tx.CreatedAt)

@@ -6,7 +6,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from './AuthContext';
-import { API_BASE_URL, generateIdempotencyKey } from '../lib/api';
+import { API_BASE_URL, generateIdempotencyKey, toCents, formatMT } from '../lib/api';
 import {
   Printer,
   QrCode,
@@ -26,7 +26,7 @@ import {
 
 export const AgentPOSTerminal: React.FC = () => {
   const { token, refreshProfile } = useAuth();
-  const [activeMode, setActiveMode] = useState<'issue_pin' | 'direct_recharge' | 'fulfill_code'>('issue_pin');
+  const [activeMode, setActiveMode] = useState<'issue_pin' | 'direct_recharge' | 'fulfill_code' | 'pay_bill'>('issue_pin');
   const [floatBalance, setFloatBalance] = useState(5000000); // 50.000,00 MT em centavos
 
   // Modo A: Emissão de Talão 16 Dígitos
@@ -51,15 +51,100 @@ export const AgentPOSTerminal: React.FC = () => {
   const [isFulfilling, setIsFulfilling] = useState(false);
   const [fulfillReceipt, setFulfillReceipt] = useState<any>(null);
 
+  // Modo D: Serviços / Pay Bill (Catálogo Partilhado /api/v1/bills/*)
+  const [billProviders, setBillProviders] = useState<any[]>([]);
+  const [billProviderCode, setBillProviderCode] = useState('EDM_CREDELEC');
+  const [billAccount, setBillAccount] = useState('');
+  const [billLookup, setBillLookup] = useState<any>(null);
+  const [billAmountMT, setBillAmountMT] = useState('250');
+  const [billPin, setBillPin] = useState('');
+  const [billLoading, setBillLoading] = useState(false);
+  const [billReceipt, setBillReceipt] = useState<any>(null);
+  const [billError, setBillError] = useState<string | null>(null);
+
   const predefinedAmounts = [50, 100, 200, 500, 1000, 2000];
 
   useEffect(() => {
-    fetchFloatBalance();
-  }, []);
+    if (token) {
+      fetchFloatBalance();
+    }
+    fetch(`${API_BASE_URL}/api/v1/bills/providers`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list) => {
+        if (Array.isArray(list) && list.length > 0) setBillProviders(list);
+      })
+      .catch(() => {});
+  }, [token]);
+
+  const handlePosBillLookup = async () => {
+    if (!token || !billAccount.trim()) return;
+    setBillError(null);
+    setBillLookup(null);
+    setBillLoading(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/bills/lookup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ provider_code: billProviderCode, account_number: billAccount.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Conta inválida');
+      setBillLookup(data);
+    } catch (err: any) {
+      setBillError(err?.message || 'Erro ao validar conta.');
+    } finally {
+      setBillLoading(false);
+    }
+  };
+
+  const handlePosBillPay = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    const cents = toCents(billAmountMT);
+    if (!cents) {
+      setBillError('Introduza um valor válido em MT.');
+      return;
+    }
+    setBillError(null);
+    setBillLoading(true);
+    setIssuedReceipt(null);
+    setRechargeReceipt(null);
+    setFulfillReceipt(null);
+    setBillReceipt(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/bills/pay`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('pos_bill'),
+        },
+        body: JSON.stringify({
+          provider_code: billProviderCode,
+          account_number: billAccount.trim(),
+          amount_cents: cents,
+          pin: billPin.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Falha ao pagar serviço');
+      setBillReceipt(data);
+      setFloatBalance((prev) => prev - (data.total_cents || cents));
+      setBillPin('');
+      refreshProfile();
+    } catch (err: any) {
+      setBillError(err?.message || 'Erro ao processar serviço no POS.');
+    } finally {
+      setBillLoading(false);
+    }
+  };
 
   const fetchFloatBalance = async () => {
+    if (!token) return;
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/pos/float`);
+      const res = await fetch(`${API_BASE_URL}/api/v1/pos/float`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.balance_cents) {
@@ -300,8 +385,8 @@ export const AgentPOSTerminal: React.FC = () => {
           </p>
         </div>
 
-        {/* Seletor de Modo: 3 Modos */}
-        <div className="grid grid-cols-3 gap-2 bg-slate-100 p-1.5 rounded-2xl border border-slate-200">
+        {/* Seletor de Modo: 4 Modos */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-100 p-1.5 rounded-2xl border border-slate-200">
           <button
             onClick={() => setActiveMode('issue_pin')}
             className={`py-2 px-2 rounded-xl text-xs font-black transition flex items-center justify-center space-x-1.5 ${activeMode === 'issue_pin'
@@ -310,7 +395,7 @@ export const AgentPOSTerminal: React.FC = () => {
               }`}
           >
             <Receipt className="w-3.5 h-3.5" />
-            <span>1. Emitir KeshPin</span>
+            <span>1. KeshPin</span>
           </button>
           <button
             onClick={() => setActiveMode('direct_recharge')}
@@ -320,7 +405,7 @@ export const AgentPOSTerminal: React.FC = () => {
               }`}
           >
             <Wallet className="w-3.5 h-3.5" />
-            <span>2. Recarga Direta</span>
+            <span>2. Recarga</span>
           </button>
           <button
             onClick={() => setActiveMode('fulfill_code')}
@@ -331,6 +416,16 @@ export const AgentPOSTerminal: React.FC = () => {
           >
             <KeyRound className="w-3.5 h-3.5" />
             <span>3. Código 6D</span>
+          </button>
+          <button
+            onClick={() => setActiveMode('pay_bill')}
+            className={`py-2 px-2 rounded-xl text-xs font-black transition flex items-center justify-center space-x-1.5 ${activeMode === 'pay_bill'
+                ? 'bg-emerald-600 text-white shadow'
+                : 'text-slate-600 hover:text-slate-900'
+              }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>4. Serviços</span>
           </button>
         </div>
 
@@ -616,6 +711,98 @@ export const AgentPOSTerminal: React.FC = () => {
             )}
           </div>
         )}
+
+        {/* MODO D: SERVIÇOS PAY BILL PARTILHADOS NO POS */}
+        {activeMode === 'pay_bill' && (
+          <form onSubmit={handlePosBillPay} className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-slate-900 text-base">Venda de Serviços ao Balcão (Pay Bill)</h3>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                Catálogo Partilhado
+              </span>
+            </div>
+            {billError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+                {billError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Serviço</label>
+                <select
+                  value={billProviderCode}
+                  onChange={(e) => {
+                    setBillProviderCode(e.target.value);
+                    setBillLookup(null);
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-bold bg-white"
+                >
+                  {billProviders.map((p) => (
+                    <option key={p.code} value={p.code}>
+                      {p.name} ({p.category})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Conta / Contador / Telefone</label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    value={billAccount}
+                    onChange={(e) => setBillAccount(e.target.value)}
+                    placeholder="Nº conta ou telemóvel"
+                    className="flex-1 px-3 py-2.5 rounded-xl border border-slate-300 text-xs font-mono"
+                    required
+                  />
+                  <button
+                    type="button"
+                    onClick={handlePosBillLookup}
+                    disabled={billLoading}
+                    className="px-3 rounded-xl bg-slate-900 text-white text-xs font-bold"
+                  >
+                    Validar
+                  </button>
+                </div>
+              </div>
+            </div>
+            {billLookup && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 font-semibold">
+                {billLookup.customer_name} • {billLookup.account_description}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Valor (MT)</label>
+                <input
+                  type="text"
+                  value={billAmountMT}
+                  onChange={(e) => setBillAmountMT(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-bold"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">PIN de Segurança (se &gt; 1.500 MT)</label>
+                <input
+                  type="password"
+                  maxLength={4}
+                  value={billPin}
+                  onChange={(e) => setBillPin(e.target.value.replace(/\D/g, ''))}
+                  placeholder="4 dígitos"
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-mono"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={billLoading}
+              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-black transition"
+            >
+              {billLoading ? 'A processar...' : 'Emitir Serviço no POS'}
+            </button>
+          </form>
+        )}
       </div>
 
       {/* Coluna do Talão Térmico */}
@@ -768,7 +955,20 @@ export const AgentPOSTerminal: React.FC = () => {
             </div>
           )}
 
-          {!issuedReceipt && !rechargeReceipt && !fulfillReceipt && (
+          {/* Talão 4: Serviço Pay Bill emitido no POS */}
+          {billReceipt && (
+            <div className="bg-emerald-50/80 p-6 rounded-2xl border-2 border-dashed border-emerald-400 font-mono text-slate-900 shadow-sm space-y-3 text-center">
+              <div className="font-black text-base uppercase">{billReceipt.provider_name}</div>
+              <div className="text-xs text-slate-600">Conta: {billReceipt.account_number}</div>
+              <div className="text-2xl font-black text-emerald-700">{formatMT(billReceipt.total_cents || billReceipt.amount_cents || 0)} MT</div>
+              <div className="bg-white border-2 border-slate-900 rounded-xl p-3">
+                <div className="text-[10px] uppercase font-bold text-slate-500">Token / Recibo</div>
+                <div className="text-base font-black tracking-wider break-all">{billReceipt.receipt_token}</div>
+              </div>
+            </div>
+          )}
+
+          {!issuedReceipt && !rechargeReceipt && !fulfillReceipt && !billReceipt && (
             <div className="bg-white rounded-2xl p-12 border border-slate-200 text-center text-slate-400 space-y-3">
               <Printer className="w-12 h-12 mx-auto text-slate-300" />
               <div className="font-bold text-sm text-slate-600">Nenhuma operação recente</div>

@@ -110,6 +110,11 @@ func (s *TopupService) recordAbortedHandshake(ctx context.Context, idempKey, pay
 // Fase 2 bloqueia ambas as carteiras em ordem determinística (FOR UPDATE NOWAIT), movimenta os fundos,
 // grava tx_handshakes (COMMITTED), ledger_transactions (HANDSHAKE_TRANSFER) e toda a timeline em tx_tracking_events.
 func (s *TopupService) ExecuteHandshakeTransfer(ctx context.Context, payerUserID, payerWalletID, receiverIdentifier, purpose, channel, idempKey string, amountCents int64) (*HandshakeTransferResult, error) {
+	return s.ExecuteHandshakeTransferWithPrivacy(ctx, payerUserID, payerWalletID, receiverIdentifier, purpose, channel, idempKey, amountCents, false)
+}
+
+// ExecuteHandshakeTransferWithPrivacy executa transferência em 2 fases com suporte a Pagamento Privado (emissor oculto no frontend).
+func (s *TopupService) ExecuteHandshakeTransferWithPrivacy(ctx context.Context, payerUserID, payerWalletID, receiverIdentifier, purpose, channel, idempKey string, amountCents int64, isPrivate bool) (*HandshakeTransferResult, error) {
 	idempKey = strings.TrimSpace(idempKey)
 	payerWalletID = strings.TrimSpace(payerWalletID)
 	payerUserID = strings.TrimSpace(payerUserID)
@@ -282,16 +287,21 @@ func (s *TopupService) ExecuteHandshakeTransfer(ctx context.Context, payerUserID
 
 	now := time.Now().UTC()
 	fingerprint := computeTxFingerprint(handshakeID, "HANDSHAKE_TRANSFER", amountCents, now)
+	privateSeal := ""
+	if isPrivate {
+		// Selo criptográfico interno para auditoria/compliance (nunca exposto ao frontend do destinatário)
+		privateSeal = computeTxFingerprint(handshakeID+"|"+payerUserID+"|"+payerWalletID, "PRIVATE_AUDIT", amountCents, now)
+	}
 
 	var ledgerTxID string
 	err = tx.QueryRow(ctx, `
 		INSERT INTO ledger_transactions (
 			idempotency_key, tx_type, debit_wallet_id, credit_wallet_id,
 			amount_cents, fee_cents, external_provider, external_reference,
-			purpose, channel, tx_fingerprint, created_at
-		) VALUES ($1, 'HANDSHAKE_TRANSFER', $2, $3, $4, 0, 'INTERNAL', $5, $6, $7, $8, $9)
+			purpose, channel, tx_fingerprint, is_private, private_audit_seal, created_at
+		) VALUES ($1, 'HANDSHAKE_TRANSFER', $2, $3, $4, 0, 'INTERNAL', $5, $6, $7, $8, $9, $10, $11)
 		RETURNING id
-	`, idempKey, payerWalletID, receiverWalletID, amountCents, fingerprint, purpose, channel, fingerprint, now).Scan(&ledgerTxID)
+	`, idempKey, payerWalletID, receiverWalletID, amountCents, fingerprint, purpose, channel, fingerprint, isPrivate, privateSeal, now).Scan(&ledgerTxID)
 	if err != nil {
 		return nil, fmt.Errorf("falha ao registar transferência no livro-razão: %w", err)
 	}
@@ -387,13 +397,23 @@ func (s *TopupService) ExecuteHandshakeTransfer(ctx context.Context, payerUserID
 		"TRANSACTION_SENT",
 	)
 	if receiverUserID != "" {
-		s.CreateNotification(
-			ctx,
-			receiverUserID,
-			"Transferência recebida",
-			fmt.Sprintf("Recebeste %s MT de %s (%s)", amountText, senderName, fingerprint),
-			"TRANSACTION_RECEIVED",
-		)
+		if isPrivate {
+			s.CreateNotification(
+				ctx,
+				receiverUserID,
+				"Pagamento Privado recebido",
+				fmt.Sprintf("Recebeste %s MT (Pagamento Privado • %s)", amountText, fingerprint),
+				"TRANSACTION_RECEIVED",
+			)
+		} else {
+			s.CreateNotification(
+				ctx,
+				receiverUserID,
+				"Transferência recebida",
+				fmt.Sprintf("Recebeste %s MT de %s (%s)", amountText, senderName, fingerprint),
+				"TRANSACTION_RECEIVED",
+			)
+		}
 	}
 
 	return &HandshakeTransferResult{

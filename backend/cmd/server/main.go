@@ -792,6 +792,7 @@ func main() {
 					AmountCents    int64  `json:"amount_cents"`
 					RecipientPhone string `json:"recipient_phone"`
 					ExpiresInDays  int    `json:"expires_in_days"`
+					IsPrivate      bool   `json:"is_private"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
@@ -814,6 +815,7 @@ func main() {
 					BuyerPhone:     userPhone,
 					RecipientPhone: recPhone,
 					ExpiresInDays:  req.ExpiresInDays,
+					IsPrivate:      req.IsPrivate,
 					IdempotencyKey: r.Header.Get("X-Idempotency-Key"),
 				})
 				if err != nil {
@@ -1198,6 +1200,35 @@ func main() {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(status)
+			})
+
+			acc.Get("/visibility", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				vis, err := topupSvc.GetVisibilitySetting(r.Context(), claims.UserID)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]bool{"public_discoverable": vis})
+			})
+
+			acc.Put("/visibility", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				var req struct {
+					PublicDiscoverable bool `json:"public_discoverable"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+				vis, err := topupSvc.UpdateVisibilitySetting(r.Context(), claims.UserID, req.PublicDiscoverable)
+				if err != nil {
+					writeJSONError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]bool{"public_discoverable": vis})
 			})
 		})
 
@@ -1591,6 +1622,7 @@ func main() {
 					Channel             string `json:"channel"`
 					AmountCents         int64  `json:"amount_cents"`
 					Pin                 string `json:"pin"`
+					IsPrivate           bool   `json:"is_private"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
@@ -1610,7 +1642,7 @@ func main() {
 					writePinCheckError(w, err)
 					return
 				}
-				res, err := topupSvc.ExecuteHandshakeTransfer(
+				res, err := topupSvc.ExecuteHandshakeTransferWithPrivacy(
 					r.Context(),
 					claims.UserID,
 					claims.WalletID,
@@ -1619,6 +1651,7 @@ func main() {
 					req.Channel,
 					idempKey,
 					req.AmountCents,
+					req.IsPrivate,
 				)
 				if err != nil {
 					writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -2059,6 +2092,18 @@ func main() {
 		// --- N-04: CONTACTOS & FAVORITOS ---
 		v1.Route("/contacts", func(ct chi.Router) {
 			ct.Use(authMid.UserAuthMiddleware)
+
+			ct.Get("/suggest", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				q := r.URL.Query().Get("q")
+				list, err := topupSvc.SuggestRecipients(r.Context(), claims.UserID, claims.WalletID, q)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, err.Error())
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(list)
+			})
 
 			ct.Get("/", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)

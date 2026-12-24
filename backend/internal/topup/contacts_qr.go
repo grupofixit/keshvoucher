@@ -404,18 +404,31 @@ func (s *TopupService) AddContact(ctx context.Context, userID, rawIdentifier, cu
 		`, tbl), userID, phoneToStore).Scan(&existingID)
 	}
 
+	identifierToStore := rawIdentifier
+	if resolvedUser != nil {
+		if h := buildUserHandle(resolvedUser.Username, resolvedUser.UsernameCustomized, resolvedUser.KeshID); h != "" {
+			identifierToStore = h
+		} else if resolvedUser.PhoneNumber != "" {
+			identifierToStore = resolvedUser.PhoneNumber
+		}
+	} else if phoneToStore != "" {
+		identifierToStore = phoneToStore
+	}
+
 	var item ContactItem
 	if existingID != "" {
 		err := s.pool.QueryRow(ctx, fmt.Sprintf(`
 			UPDATE %s
 			SET contact_user_id = COALESCE($2::UUID, contact_user_id),
 			    custom_name = CASE WHEN $3 <> '' THEN $3 ELSE custom_name END,
+			    display_name = CASE WHEN $3 <> '' THEN $3 ELSE display_name END,
+			    identifier = CASE WHEN $6 <> '' THEN $6 ELSE identifier END,
 			    phone_number = CASE WHEN $4 <> '' THEN $4 ELSE phone_number END,
 			    kesh_id = CASE WHEN $5 <> '' THEN $5 ELSE kesh_id END
-			WHERE id = $1 AND user_id = $6
+			WHERE id = $1 AND user_id = $7
 			RETURNING id::TEXT, user_id::TEXT, contact_user_id::TEXT, COALESCE(custom_name, ''),
 			          COALESCE(phone_number, ''), COALESCE(is_favorite, FALSE), created_at
-		`, tbl), existingID, contactUserID, customName, phoneToStore, keshIDToStore, userID).Scan(
+		`, tbl), existingID, contactUserID, customName, phoneToStore, keshIDToStore, identifierToStore, userID).Scan(
 			&item.ID, &item.UserID, &item.ContactUserID, &item.CustomName, &item.PhoneNumber, &item.IsFavorite, &item.CreatedAt,
 		)
 		if err != nil {
@@ -423,11 +436,11 @@ func (s *TopupService) AddContact(ctx context.Context, userID, rawIdentifier, cu
 		}
 	} else {
 		err := s.pool.QueryRow(ctx, fmt.Sprintf(`
-			INSERT INTO %s (user_id, contact_user_id, custom_name, phone_number, kesh_id, is_favorite)
-			VALUES ($1, $2::UUID, $3, $4, $5, FALSE)
+			INSERT INTO %s (user_id, contact_user_id, custom_name, display_name, identifier, phone_number, kesh_id, is_favorite)
+			VALUES ($1, $2::UUID, $3, $3, $4, $5, $6, FALSE)
 			RETURNING id::TEXT, user_id::TEXT, contact_user_id::TEXT, COALESCE(custom_name, ''),
 			          COALESCE(phone_number, ''), COALESCE(is_favorite, FALSE), created_at
-		`, tbl), userID, contactUserID, customName, phoneToStore, keshIDToStore).Scan(
+		`, tbl), userID, contactUserID, customName, identifierToStore, phoneToStore, keshIDToStore).Scan(
 			&item.ID, &item.UserID, &item.ContactUserID, &item.CustomName, &item.PhoneNumber, &item.IsFavorite, &item.CreatedAt,
 		)
 		if err != nil {
@@ -498,6 +511,182 @@ func (s *TopupService) DeleteContact(ctx context.Context, userID, contactID stri
 		return errors.New("contacto não encontrado")
 	}
 	return nil
+}
+
+// RecipientSuggestion representa uma sugestão segura de destinatário para autofill (@).
+// Nunca expõe dados privados (email, BI, saldo) nem permite enumeração por prefixo de utilizadores públicos.
+type RecipientSuggestion struct {
+	Identifier   string `json:"identifier"`
+	Handle       string `json:"handle"`
+	DisplayName  string `json:"display_name"`
+	KeshIDDigits string `json:"kesh_id_digits"`
+	Role         string `json:"role"`
+	Source       string `json:"source"` // CONTACT | RECENT | PUBLIC
+	IsFavorite   bool   `json:"is_favorite"`
+}
+
+// SuggestRecipients devolve sugestões priorizando:
+// 1) Contactos pessoais do utilizador (pesquisa por prefixo segura, ordenados por favoritos);
+// 2) Destinatários a quem o utilizador já transferiu antes (após transferir, o @ fica visível para o remetente);
+// 3) Utilizador público com public_discoverable=TRUE APENAS por correspondência EXATA (anti-enumeração).
+func (s *TopupService) SuggestRecipients(ctx context.Context, userID, walletID, rawQuery string) ([]RecipientSuggestion, error) {
+	userID = strings.TrimSpace(userID)
+	walletID = strings.TrimSpace(walletID)
+	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawQuery), "@"))
+	cleanLower := strings.ToLower(clean)
+
+	results := make([]RecipientSuggestion, 0, 12)
+	seen := make(map[string]bool)
+
+	// 1. Contactos do próprio utilizador (ordenados por favoritos e uso recente)
+	contacts, err := s.ListContacts(ctx, userID)
+	if err == nil {
+		for _, c := range contacts {
+			handleClean := strings.ToLower(strings.TrimPrefix(c.Handle, "@"))
+			nameLower := strings.ToLower(c.DisplayName)
+			phoneLocal := strings.ToLower(c.PhoneLocal)
+			keshDigits := strings.ToLower(c.KeshIDDigits)
+
+			matches := cleanLower == "" ||
+				strings.Contains(handleClean, cleanLower) ||
+				strings.Contains(nameLower, cleanLower) ||
+				(phoneLocal != "" && strings.HasPrefix(phoneLocal, cleanLower)) ||
+				(keshDigits != "" && strings.HasPrefix(keshDigits, cleanLower))
+			if !matches {
+				continue
+			}
+			ident := c.Handle
+			if ident == "" {
+				ident = c.PhoneLocal
+			}
+			if seen[strings.ToLower(ident)] {
+				continue
+			}
+			seen[strings.ToLower(ident)] = true
+			results = append(results, RecipientSuggestion{
+				Identifier:   ident,
+				Handle:       c.Handle,
+				DisplayName:  c.DisplayName,
+				KeshIDDigits: c.KeshIDDigits,
+				Role:         c.Role,
+				Source:       "CONTACT",
+				IsFavorite:   c.IsFavorite,
+			})
+			if len(results) >= 6 {
+				break
+			}
+		}
+	}
+
+	// 2. Destinatários recentes do histórico do remetente (após fazer transferência, o @ fica visível para quem enviou)
+	if walletID != "" && len(results) < 8 {
+		rows, qErr := s.pool.Query(ctx, `
+			SELECT DISTINCT ON (cw.id)
+			       COALESCE(u.full_name, cw.owner_name),
+			       COALESCE(u.username, ''),
+			       COALESCE(u.username_customized, FALSE),
+			       COALESCE(u.kesh_id, ''),
+			       COALESCE(u.phone_number, cw.phone_number, ''),
+			       COALESCE(u.role, cw.owner_type)
+			FROM ledger_transactions lt
+			JOIN wallets cw ON cw.id = lt.credit_wallet_id
+			LEFT JOIN users u ON u.id = cw.user_id
+			WHERE lt.debit_wallet_id = $1
+			  AND lt.credit_wallet_id <> $1
+			  AND cw.owner_type IN ('CONSUMER', 'AGENT', 'MERCHANT')
+			  AND COALESCE(lt.is_private, FALSE) = FALSE
+			ORDER BY cw.id, lt.created_at DESC
+			LIMIT 20
+		`, walletID)
+		if qErr == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var fullName, uname, keshID, phone, role string
+				var unameCust bool
+				if err := rows.Scan(&fullName, &uname, &unameCust, &keshID, &phone, &role); err != nil {
+					continue
+				}
+				handle := buildUserHandle(uname, unameCust, keshID)
+				digits := DigitsOnlyKeshID(keshID)
+				phoneLocal := formatLocalMozPhone(phone)
+				disp := fullName
+				if role == "CONSUMER" {
+					disp = MaskFullName(fullName)
+				}
+				matches := cleanLower == "" ||
+					strings.Contains(strings.ToLower(strings.TrimPrefix(handle, "@")), cleanLower) ||
+					strings.Contains(strings.ToLower(disp), cleanLower) ||
+					(phoneLocal != "" && strings.HasPrefix(phoneLocal, cleanLower)) ||
+					(digits != "" && strings.HasPrefix(digits, cleanLower))
+				if !matches {
+					continue
+				}
+				ident := handle
+				if ident == "" {
+					ident = phoneLocal
+				}
+				if seen[strings.ToLower(ident)] {
+					continue
+				}
+				seen[strings.ToLower(ident)] = true
+				results = append(results, RecipientSuggestion{
+					Identifier:   ident,
+					Handle:       handle,
+					DisplayName:  disp,
+					KeshIDDigits: digits,
+					Role:         role,
+					Source:       "RECENT",
+				})
+				if len(results) >= 8 {
+					break
+				}
+			}
+		}
+	}
+
+	// 3. Pesquisa pública ANTI-ENUMERAÇÃO: só devolve se houver correspondência EXATA e public_discoverable=TRUE
+	if len(clean) >= 3 {
+		if u, uErr := s.resolveKeshUserByIdentifier(ctx, clean); uErr == nil && u != nil && u.UserID != userID {
+			var discoverable bool
+			_ = s.pool.QueryRow(ctx, "SELECT COALESCE(public_discoverable, TRUE) FROM users WHERE id = $1", u.UserID).Scan(&discoverable)
+			if discoverable {
+				handle := buildUserHandle(u.Username, u.UsernameCustomized, u.KeshID)
+				ident := handle
+				if ident == "" {
+					ident = formatLocalMozPhone(u.PhoneNumber)
+				}
+				if !seen[strings.ToLower(ident)] {
+					disp := u.FullName
+					if u.Role == "CONSUMER" {
+						disp = MaskFullName(u.FullName)
+					}
+					results = append(results, RecipientSuggestion{
+						Identifier:   ident,
+						Handle:       handle,
+						DisplayName:  disp,
+						KeshIDDigits: DigitsOnlyKeshID(u.KeshID),
+						Role:         u.Role,
+						Source:       "PUBLIC",
+					})
+				}
+			}
+		}
+	}
+
+	return results, nil
+}
+
+// GetVisibilitySetting devolve se a conta pode ser encontrada por pesquisa exata pública.
+func (s *TopupService) GetVisibilitySetting(ctx context.Context, userID string) (bool, error) {
+	var vis bool
+	err := s.pool.QueryRow(ctx, "SELECT COALESCE(public_discoverable, TRUE) FROM users WHERE id = $1", userID).Scan(&vis)
+	return vis, err
+}
+
+// UpdateVisibilitySetting ativa ou desativa a visibilidade pública do utilizador.
+func (s *TopupService) UpdateVisibilitySetting(ctx context.Context, userID string, discoverable bool) (bool, error) {
+	_, err := s.pool.Exec(ctx, "UPDATE users SET public_discoverable = $2, updated_at = NOW() WHERE id = $1", userID, discoverable)
+	return discoverable, err
 }
 
 func dynamicQRSecret() []byte {

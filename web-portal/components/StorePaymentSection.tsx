@@ -7,6 +7,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import { PinConfirmModal } from './PinConfirmModal';
+import { RecipientAutocompleteInput } from './RecipientAutocompleteInput';
 import {
   API_BASE_URL,
   formatMT,
@@ -201,6 +202,7 @@ export const StorePaymentSection: React.FC = () => {
 
   // --- Method A: Código da Loja / Agente / Vendedor Informal ---
   const [sellerCode, setSellerCode] = useState('');
+  const [isPrivateTransfer, setIsPrivateTransfer] = useState(false);
   const [sellerInfo, setSellerInfo] = useState<SellerLookup | null>(null);
   const [lookupLoading, setLookupLoading] = useState(false);
   const [codeReceipt, setCodeReceipt] = useState<{
@@ -539,6 +541,7 @@ export const StorePaymentSection: React.FC = () => {
           purpose,
           channel: 'WEB',
           pin: pinValue || undefined,
+          is_private: isPrivateTransfer,
         }),
       });
       const data = await res.json();
@@ -1172,17 +1175,19 @@ export const StorePaymentSection: React.FC = () => {
                         ID Mãe (6 dígitos), @username ou Telefone (9 dígitos)
                       </label>
                       <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={sellerCode}
-                          onChange={(e) => {
-                            setSellerCode(e.target.value);
-                            setSellerInfo(null);
-                          }}
-                          placeholder="Ex: 881920, @carlos ou 841234567"
-                          className="flex-1 px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                          required
-                        />
+                        <div className="flex-1">
+                          <RecipientAutocompleteInput
+                            value={sellerCode}
+                            onChange={(val) => {
+                              setSellerCode(val);
+                              setSellerInfo(null);
+                            }}
+                            token={token}
+                            placeholder="Ex: @carlos, 881920 ou 841234567"
+                            className="w-full px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                            required
+                          />
+                        </div>
                         <button
                           type="button"
                           onClick={handleLookupSeller}
@@ -1193,6 +1198,21 @@ export const StorePaymentSection: React.FC = () => {
                           <Search className="w-4 h-4" />
                         </button>
                       </div>
+
+                      <label className="mt-2.5 flex items-center gap-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-200/80 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={isPrivateTransfer}
+                          onChange={(e) => setIsPrivateTransfer(e.target.checked)}
+                          className="w-4 h-4 accent-emerald-600 rounded"
+                        />
+                        <div className="text-xs">
+                          <span className="font-bold text-slate-900">Pagamento Privado (Modo Oculto)</span>
+                          <p className="text-[11px] text-slate-500">
+                            O recetor vê o valor e a referência, mas os seus dados ficam ocultos na interface.
+                          </p>
+                        </div>
+                      </label>
                     </div>
 
                     {sellerInfo && (

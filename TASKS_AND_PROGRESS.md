@@ -690,3 +690,33 @@
   - **Escrow P2P (`EscrowP2PSection.tsx`, `N-03`)**: `/api/v1/escrows/*` (`FUNDED` → `RELEASED` / `DISPUTED` / `REFUNDED`).
   - **Quotas & Payment Links (`pillars.go`, `N-11`)**: `GET /api/v1/wallet/cashout/quota` (2 gratuitos/mês até 1.000 MT para KYC verificado) e Payment Links liberados para `CONSUMER` KYC até 5.000 MT.
   - `go test ./...`, `kesh_server.exe` e `tsc --noEmit` passaram com **0 erros**.
+
+
+---
+
+## 30. Auditoria Global de Headers `Authorization: Bearer` (`KeshArcade`, `BackofficeFixIT`, `AgentPOSTerminal`)
+
+### [2026-12-24] — Engenheiro Full-Stack
+- [x] **Auditoria de Todas as Chamadas `fetch` no `web-portal/`**:
+  - **`KeshArcade.tsx`**: ligado `useAuth()` e adicionado `Authorization: Bearer ${token}` em `POST /api/v1/arcade/spin` e `PUT /api/v1/arcade/prizes`.
+  - **`BackofficeFixIT.tsx`**: ligado `useAuth()`, adicionado `Authorization: Bearer ${token}` em `GET /api/v1/admin/dashboard`, `GET /api/v1/admin/transactions` e `PUT /api/v1/fees/{provider}`, e removido o token legado `demo-admin-token` em `POST /api/v1/vouchers/cancel`.
+  - **`AgentPOSTerminal.tsx`**: adicionado `Authorization: Bearer ${token}` em `GET /api/v1/pos/float`.
+  - `tsc --noEmit` no `web-portal/` passou com **0 erros**.
+
+
+---
+
+## 31. Correção de Contactos, Autofill Seguro (`@`), Visibilidade Pública, Pagamento Privado (View Once), Renomeação para `Garantia` & POS/Pay Bill Unificado
+
+### [2026-12-24] — Engenheiro Full-Stack
+- [x] **Correção `contacts` SQLSTATE 23502 (`backend/internal/topup/contacts_qr.go`, `migrations.go`)**:
+  - `AddContact` agora preenche `display_name` e `identifier` no `INSERT`/`UPDATE`, com `DEFAULT ''` na tabela `contacts`.
+- [x] **Autofill Seguro Anti-Enumeração & Visibilidade Pública (`contacts_qr.go`, `main.go`, `RecipientAutocompleteInput.tsx`, `UserProfileSection.tsx`)**:
+  - Novo endpoint `GET /api/v1/contacts/suggest?q=...`: prioriza contactos pessoais (por favoritos/uso) e destinatários recentes de transferências (após transferir, o `@` fica visível ao remetente); utilizadores públicos (`public_discoverable = TRUE`) só aparecem por **correspondência exata** (nunca enumeração por prefixo `@ana...`), expondo apenas nome público, `@handle` e 6 dígitos do ID Mãe.
+  - Novo toggle **`Visibilidade Pública da Conta`** no Perfil (`GET/PUT /api/v1/account/visibility`).
+- [x] **Pagamento Privado (Modo Oculto / Estilo WhatsApp View Once) (`handshake.go`, `ecosystem.go`, `voucher/service.go`, `StorePaymentSection.tsx`, `WalletCashInSection.tsx`, `app/transactions/[id]/page.tsx`)**:
+  - Novas colunas `ledger_transactions.is_private`, `private_audit_seal` e `vouchers.is_private`.
+  - Transferências (`is_private: true`) e KeshPins (`is_private: true`) ocultam os dados do emissor para o destinatário/público (`"Pagamento Privado (Emissor Oculto)"`), mantendo o selo criptográfico interno `private_audit_seal` para auditoria.
+- [x] **UX & Unificação (`EscrowP2PSection.tsx`, `DashboardSidebar.tsx`, `AgentPOSTerminal.tsx`)**:
+  - `"Escrow P2P"` renomeado para **`Garantia`** em toda a navegação e ecrã.
+  - `AgentPOSTerminal.tsx` ganhou a 4.ª aba **`4. Serviços`** partilhando o mesmo catálogo `GET /api/v1/bills/providers` e `/api/v1/bills/pay` que `Pagamentos (Pay Bill)`.

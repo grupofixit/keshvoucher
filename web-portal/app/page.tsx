@@ -53,8 +53,8 @@ const TAB_HELP_MAP: Record<Exclude<TabType, 'docs'>, { sectionId: string; title:
   },
   paybill: {
     sectionId: 'inicio',
-    title: 'Pagamento de Serviços (Modo Demo)',
-    description: 'Simule compras reais de Credelec EDM, FIPAG, DStv/GOtv/Zap e recargas com token imediato.',
+    title: 'Pagamentos (Pay Bill • Modo Demo)',
+    description: 'Pague os seus serviços pessoais (Credelec EDM, FIPAG, DStv/GOtv/Zap e recargas) usando o catálogo unificado.',
   },
   groups: {
     sectionId: 'pagar',
@@ -63,8 +63,8 @@ const TAB_HELP_MAP: Record<Exclude<TabType, 'docs'>, { sectionId: string; title:
   },
   escrow: {
     sectionId: 'seguranca',
-    title: 'Escrow P2P Protegido (N-03)',
-    description: 'Retenha fundos em custódia até confirmar a entrega do produto ou serviço.',
+    title: 'Garantia (Compra & Venda Segura)',
+    description: 'Retenha fundos em garantia até confirmar a entrega do produto ou serviço.',
   },
   backoffice: {
     sectionId: 'agentes',

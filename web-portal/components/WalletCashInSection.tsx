@@ -57,6 +57,7 @@ export const WalletCashInSection: React.FC = () => {
   // Form convert wallet balance -> KeshPin
   const [convertAmountMT, setConvertAmountMT] = useState('100');
   const [convertRecipientPhone, setConvertRecipientPhone] = useState('');
+  const [convertIsPrivate, setConvertIsPrivate] = useState(false);
   const [convertedPin, setConvertedPin] = useState<{
     pin: string;
     serial_number: string;
@@ -359,6 +360,7 @@ export const WalletCashInSection: React.FC = () => {
         body: JSON.stringify({
           amount_cents: amountCents,
           recipient_phone: convertRecipientPhone.trim() || undefined,
+          is_private: convertIsPrivate,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -745,6 +747,20 @@ export const WalletCashInSection: React.FC = () => {
                     className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 focus:outline-none focus:border-amber-500"
                   />
                 </div>
+                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200/80 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={convertIsPrivate}
+                    onChange={(e) => setConvertIsPrivate(e.target.checked)}
+                    className="w-4 h-4 accent-amber-500 rounded"
+                  />
+                  <div className="text-xs">
+                    <span className="font-bold text-slate-900">KeshPin Privado (Emissor Oculto)</span>
+                    <p className="text-[11px] text-slate-500">
+                      Não expõe quem gerou o voucher ao público.
+                    </p>
+                  </div>
+                </label>
               </div>
 
               {convertedPin && (

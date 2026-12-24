@@ -119,14 +119,14 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
         },
         {
           id: 'escrow' as TabType,
-          label: 'Escrow P2P',
+          label: 'Garantia',
           icon: Lock,
-          badge: 'N-03',
+          badge: 'Protegido',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
         },
         {
           id: 'paybill' as TabType,
-          label: 'Serviços (Pay Bill)',
+          label: 'Pagamentos (Pay Bill)',
           icon: Receipt,
           badge: 'Demo',
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],

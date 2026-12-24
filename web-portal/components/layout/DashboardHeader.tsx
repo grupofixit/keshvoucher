@@ -42,7 +42,7 @@ const tabTitles: Record<TabType, { title: string; subtitle: string }> = {
     subtitle: 'Favoritos e envio rápido',
   },
   paybill: {
-    title: 'Serviços (Pay Bill)',
+    title: 'Pagamentos (Pay Bill)',
     subtitle: 'Credelec, FIPAG, TV e Recargas (Demo)',
   },
   groups: {
@@ -50,7 +50,7 @@ const tabTitles: Record<TabType, { title: string; subtitle: string }> = {
     subtitle: 'Família, amigos e trabalho',
   },
   escrow: {
-    title: 'Escrow P2P',
+    title: 'Garantia',
     subtitle: 'Compra e venda protegida',
   },
   backoffice: {

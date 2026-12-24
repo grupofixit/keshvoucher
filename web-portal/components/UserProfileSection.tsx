@@ -165,6 +165,10 @@ export const UserProfileSection: React.FC = () => {
   const [kycBirthInput, setKycBirthInput] = useState('');
   const [isVerifyingKyc, setIsVerifyingKyc] = useState(false);
 
+  // Visibilidade Pública da Conta (Anti-Enumeração)
+  const [publicDiscoverable, setPublicDiscoverable] = useState(true);
+  const [isSavingVisibility, setIsSavingVisibility] = useState(false);
+
   // Cartões Virtuais (consulta e requisição pós-KYC)
   const [virtualCard, setVirtualCard] = useState<any | null>(null);
   const [cardKycComplete, setCardKycComplete] = useState(true);
@@ -371,12 +375,54 @@ export const UserProfileSection: React.FC = () => {
     }
   };
 
+  const fetchVisibility = async () => {
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/account/visibility`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setPublicDiscoverable(Boolean(data.public_discoverable));
+      }
+    } catch {
+      // Silencioso
+    }
+  };
+
+  const handleToggleVisibility = async () => {
+    if (!token || isSavingVisibility) return;
+    const next = !publicDiscoverable;
+    setIsSavingVisibility(true);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/account/visibility`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ public_discoverable: next }),
+      });
+      if (res.ok) {
+        setPublicDiscoverable(next);
+        showNotification(
+          next
+            ? 'Visibilidade pública ativada (apenas correspondência exata de @user / ID Mãe).'
+            : 'Visibilidade pública desativada. Apenas os seus contactos e quem já recebeu de si podem vê-lo.'
+        );
+      }
+    } finally {
+      setIsSavingVisibility(false);
+    }
+  };
+
   useEffect(() => {
     fetchProfile();
     fetchSessions();
     fetchTxPinSettings();
     fetchAccountStatus();
     fetchVirtualCard();
+    fetchVisibility();
   }, [token]);
 
   const showNotification = (msg: string, isErr = false) => {
@@ -1502,6 +1548,37 @@ export const UserProfileSection: React.FC = () => {
                     <span
                       className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 mt-0.5 ${
                         txSettings?.nfc_tap_enabled ? 'translate-x-5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {/* Toggle de Visibilidade Pública (Privacidade Anti-Enumeração) */}
+                <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-900/70 border border-slate-700/60">
+                  <div className="flex items-start gap-3">
+                    <div className="w-8 h-8 rounded-xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center shrink-0">
+                      <Shield className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-white">Visibilidade Pública da Conta</p>
+                      <p className="text-[11px] text-slate-400">
+                        Permite ser encontrado por correspondência exata do @user ou ID Mãe (nunca expõe lista nem dados pessoais).
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={publicDiscoverable}
+                    disabled={isSavingVisibility}
+                    onClick={() => void handleToggleVisibility()}
+                    className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors duration-200 ${
+                      publicDiscoverable ? 'bg-emerald-500' : 'bg-slate-600'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform duration-200 mt-0.5 ${
+                        publicDiscoverable ? 'translate-x-5' : 'translate-x-0.5'
                       }`}
                     />
                   </button>

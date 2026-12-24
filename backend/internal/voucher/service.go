@@ -43,6 +43,7 @@ type IssueVoucherParams struct {
 	BuyerPhone     string
 	RecipientPhone string
 	Metadata       map[string]interface{}
+	IsPrivate      bool
 	IdempotencyKey string
 	ExpiresInDays  int
 }
@@ -223,11 +224,11 @@ func (s *VoucherService) IssueVoucher(ctx context.Context, p IssueVoucherParams)
 		INSERT INTO vouchers (
 			serial_number, pin_hash, masked_pin, voucher_type, initial_amount_cents,
 			remaining_amount_cents, status, issued_by_wallet_id, buyer_phone, recipient_phone,
-			metadata, expires_at
-		) VALUES ($1, $2, $3, $4, $5, $5, 'ACTIVE', $6, $7, $8, $9, $10)
+			metadata, is_private, expires_at
+		) VALUES ($1, $2, $3, $4, $5, $5, 'ACTIVE', $6, $7, $8, $9, $10, $11)
 		RETURNING id, created_at
 	`, pinData.SerialNumber, pinData.PinHash, pinData.MaskedPin, p.VoucherType, p.AmountCents,
-		p.IssuerWalletID, p.BuyerPhone, p.RecipientPhone, metaJSON, expiresAt).Scan(&voucherID, &createdAt)
+		p.IssuerWalletID, p.BuyerPhone, p.RecipientPhone, metaJSON, p.IsPrivate, expiresAt).Scan(&voucherID, &createdAt)
 	if err != nil {
 		return nil, fmt.Errorf("falha ao persistir voucher: %w", err)
 	}

@@ -272,14 +272,20 @@ CREATE TABLE IF NOT EXISTS contacts (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     contact_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    display_name VARCHAR(150) NOT NULL,
-    identifier VARCHAR(80) NOT NULL,
+    display_name VARCHAR(150) NOT NULL DEFAULT '',
+    identifier VARCHAR(80) NOT NULL DEFAULT '',
     phone_number VARCHAR(20),
     kesh_id VARCHAR(30),
     is_favorite BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE(user_id, identifier)
 );
+ALTER TABLE contacts ALTER COLUMN display_name SET DEFAULT '';
+ALTER TABLE contacts ALTER COLUMN identifier SET DEFAULT '';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS public_discoverable BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS is_private BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS private_audit_seal TEXT DEFAULT '';
+ALTER TABLE vouchers ADD COLUMN IF NOT EXISTS is_private BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE INDEX IF NOT EXISTS idx_contacts_user ON contacts(user_id, is_favorite DESC, display_name ASC);
 
 -- 27. Grupos & Carteiras Partilhadas (Xitique / Família / Amigos / Trabalho)
@@ -336,8 +342,10 @@ CREATE TABLE IF NOT EXISTS escrow_orders (
     status VARCHAR(20) NOT NULL DEFAULT 'CREATED' CHECK (status IN ('CREATED','FUNDED','RELEASED','DISPUTED','REFUNDED')),
     dispute_reason TEXT DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    resolved_at TIMESTAMPTZ
 );
+ALTER TABLE escrow_orders ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_escrow_orders_buyer ON escrow_orders(buyer_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_escrow_orders_seller ON escrow_orders(seller_user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_escrow_orders_status ON escrow_orders(status, created_at DESC);

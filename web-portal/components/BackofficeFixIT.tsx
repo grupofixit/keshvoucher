@@ -5,6 +5,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import { useAuth } from './AuthContext';
 import { API_BASE_URL } from '../lib/api';
 import {
   Vault,
@@ -30,6 +31,7 @@ interface FeeConfig {
 }
 
 export const BackofficeFixIT: React.FC = () => {
+  const { token } = useAuth();
   const [loading, setLoading] = useState(false);
   const [stats, setStats] = useState({
     escrowBalance: 5000000000, // 50.000.000,00 MT em centavos
@@ -126,7 +128,10 @@ export const BackofficeFixIT: React.FC = () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/v1/fees/${provider}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           fee_percentage: percentage,
           fixed_fee_cents: fixedCents,
@@ -145,9 +150,12 @@ export const BackofficeFixIT: React.FC = () => {
   };
 
   const fetchDashboardData = async () => {
+    if (!token) return;
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/admin/dashboard`);
+      const res = await fetch(`${API_BASE_URL}/api/v1/admin/dashboard`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       if (res.ok) {
         const data = await res.json();
         setStats({
@@ -159,7 +167,9 @@ export const BackofficeFixIT: React.FC = () => {
         });
       }
 
-      const txRes = await fetch(`${API_BASE_URL}/api/v1/admin/transactions`);
+      const txRes = await fetch(`${API_BASE_URL}/api/v1/admin/transactions`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       if (txRes.ok) {
         const txData = await txRes.json();
         if (Array.isArray(txData) && txData.length > 0) {
@@ -183,7 +193,7 @@ export const BackofficeFixIT: React.FC = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': 'Bearer demo-admin-token',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           serial_number: hotCancelSerial,
