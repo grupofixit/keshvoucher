@@ -502,8 +502,8 @@ func (s *AuthService) RegisterUser(ctx context.Context, p RegisterUserParams, ip
 
 	var newUserID string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO users (username, kesh_id, full_name, email, phone_number, password_hash, bi_number, birth_date, role, status)
-		VALUES (NULLIF($1, ''), $2, $3, NULLIF($4, ''), $5, $6, NULLIF($7, ''), NULLIF($8, ''), $9, 'ACTIVE')
+		INSERT INTO users (username, kesh_id, full_name, email, phone_number, password_hash, bi_number, birth_date, role, status, review_status, review_requested_at)
+		VALUES (NULLIF($1, ''), $2, $3, NULLIF($4, ''), $5, $6, NULLIF($7, ''), NULLIF($8, ''), $9, 'ACTIVE', 'PENDING', NOW())
 		RETURNING id
 	`, p.Username, keshID, p.FullName, p.Email, p.PhoneNumber, string(hashPw), p.BINumber, p.BirthDate, p.Role).Scan(&newUserID)
 	if err != nil {

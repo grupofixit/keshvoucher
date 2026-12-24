@@ -33,6 +33,7 @@ export type TabType =
   | 'groups'
   | 'escrow'
   | 'backoffice'
+  | 'verifications'
   | 'developer'
   | 'enterprise'
   | 'agent'

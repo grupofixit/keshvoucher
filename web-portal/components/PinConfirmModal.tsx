@@ -23,6 +23,8 @@ export interface PinConfirmModalProps {
   isOpen: boolean;
   title: string;
   recipient: string;
+  /** Nome do agente/operador (mostrado apenas se diferente do destinatário). */
+  operatorName?: string;
   amountCents: number;
   purpose: string;
   pinType: 'TX' | 'SEND' | 'CARD';
@@ -43,6 +45,7 @@ export const PinConfirmModal: React.FC<PinConfirmModalProps> = ({
   isOpen,
   title,
   recipient,
+  operatorName,
   amountCents,
   purpose,
   pinType,
@@ -191,6 +194,17 @@ export const PinConfirmModal: React.FC<PinConfirmModalProps> = ({
                 {recipient}
               </span>
             </div>
+
+            {operatorName &&
+              operatorName.trim() !== '' &&
+              operatorName.trim() !== recipient.trim() && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-500">Agente</span>
+                  <span className="text-xs font-bold text-slate-700 text-right truncate max-w-[70%]">
+                    {operatorName}
+                  </span>
+                </div>
+              )}
 
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-500">Valor</span>

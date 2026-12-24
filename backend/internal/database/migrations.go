@@ -560,6 +560,22 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS account_type VARCHAR(30) NOT NULL DEF
 ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_badge VARCHAR(30) NOT NULL DEFAULT 'NONE';
 ALTER TABLE users ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ;
 ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS tx_fingerprint VARCHAR(64);
+
+-- Revisão administrativa de pedidos de registo (customer / agente / merchant).
+-- Contas existentes ficam APPROVED por defeito; novos registos são criados como PENDING.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS review_status VARCHAR(20) NOT NULL DEFAULT 'APPROVED' CHECK (review_status IN ('PENDING', 'APPROVED', 'REJECTED'));
+ALTER TABLE users ADD COLUMN IF NOT EXISTS review_note TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS reviewed_by UUID;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS review_requested_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_users_review_status ON users(review_status);
+
+-- Cobrança POS por aproximação (CHARGE): estabelecimento/agente cria, cliente com NFC ativo confirma com PIN.
+ALTER TABLE proximity_sessions ADD COLUMN IF NOT EXISTS operator_name VARCHAR(150) DEFAULT '';
+ALTER TABLE proximity_sessions DROP CONSTRAINT IF EXISTS proximity_sessions_mode_check;
+ALTER TABLE proximity_sessions ADD CONSTRAINT proximity_sessions_mode_check CHECK (mode IN ('RECEIVE', 'SEND', 'CHARGE'));
+ALTER TABLE proximity_sessions DROP CONSTRAINT IF EXISTS proximity_sessions_status_check;
+ALTER TABLE proximity_sessions ADD CONSTRAINT proximity_sessions_status_check CHECK (status IN ('WAITING', 'PROCESSING', 'COMPLETED', 'EXPIRED', 'CANCELLED'));
 ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS channel VARCHAR(20) NOT NULL DEFAULT 'WEB';
 ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS location_hint VARCHAR(120) DEFAULT 'Moçambique';
 

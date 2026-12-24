@@ -32,6 +32,7 @@ import { ContactsSection } from '../components/ContactsSection';
 import { PayBillDemoSection } from '../components/PayBillDemoSection';
 import { GroupsSection } from '../components/GroupsSection';
 import { EscrowP2PSection } from '../components/EscrowP2PSection';
+import { AccountReviewPanel } from '../components/AccountReviewPanel';
 import { InfoTip } from '../components/InfoTip';
 import { RefreshCw } from 'lucide-react';
 
@@ -135,6 +136,11 @@ const TAB_HELP_MAP: Record<Exclude<TabType, 'docs'>, { sectionId: string; title:
     sectionId: 'seguranca',
     title: 'Perfil, KYC & Segurança',
     description: 'Proteja a sua conta com PIN transacional e lembre-se: a sessão encerra após 5 min de inatividade.',
+  },
+  verifications: {
+    sectionId: 'agentes',
+    title: 'Verificar Contas',
+    description: 'Confirme ou recuse os pedidos de registo de clientes, agentes e comerciantes.',
   },
 };
 
@@ -242,6 +248,7 @@ function PortalContent() {
         {activeTab === 'groups' && <GroupsSection />}
         {activeTab === 'escrow' && <EscrowP2PSection />}
         {activeTab === 'backoffice' && <BackofficeFixIT />}
+          {activeTab === 'verifications' && <AccountReviewPanel />}
         {activeTab === 'developer' && <DeveloperPortal />}
         {activeTab === 'enterprise' && <EnterpriseOpsSection />}
         {activeTab === 'agent' && <AgentPOSTerminal />}

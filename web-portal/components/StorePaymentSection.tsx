@@ -8,6 +8,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import { PinConfirmModal } from './PinConfirmModal';
 import { RecipientAutocompleteInput } from './RecipientAutocompleteInput';
+import { NfcChargeTerminal } from './NfcChargeTerminal';
 import {
   API_BASE_URL,
   formatMT,
@@ -1976,6 +1977,9 @@ export const StorePaymentSection: React.FC = () => {
           {/* ==================== MODE 2: RECEBER (QR DINÂMICO 120s + RADAR NFC BIDIRECIONAL) ==================== */}
           {mode === 'myqr' && (
             <div className="max-w-md mx-auto text-center space-y-5 animate-kesh-pop">
+              {(user?.role === 'AGENT_POS' ||
+                user?.role === 'MERCHANT_ADMIN' ||
+                user?.role === 'SUPER_ADMIN') && <NfcChargeTerminal />}
               <div className="kesh-voucher-ticket rounded-3xl p-7 shadow-lg space-y-4">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">

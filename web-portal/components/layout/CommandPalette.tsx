@@ -67,6 +67,7 @@ const ALL_COMMANDS: CommandItem[] = [
   { id: 'developer', label: 'Portal Developer & API', hint: 'Chaves SDK & Webhooks', keywords: 'dev developer api sdk webhook', icon: Code2, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN'] },
   { id: 'enterprise', label: 'Operações Pro', hint: 'Batch, DLQ & Sub-agentes', keywords: 'batch dlq subagente pro enterprise', icon: Briefcase, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS'] },
   { id: 'backoffice', label: 'Backoffice FixIT', hint: 'Custódia Escrow & reconciliação', keywords: 'backoffice admin escrow reconciliacao', icon: ShieldCheck, roles: ['SUPER_ADMIN'] },
+  { id: 'verifications', label: 'Verificar Contas', hint: 'Aprovar registos de clientes, agentes e comerciantes', keywords: 'verificar contas registo aprovar kyc admin agente comerciante cliente', icon: ShieldCheck, roles: ['SUPER_ADMIN'] },
   { id: 'profile', label: 'Perfil, KYC & PIN Transacional', hint: 'Upgrade de conta e NFC Tap', keywords: 'perfil kyc seguranca pin upgrade senha', icon: User, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
   { id: 'docs', label: 'Como Usar o KeshVoucher', hint: 'Guia rápido e códigos', keywords: 'ajuda guia docs como usar suporte', icon: BookOpen, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
 ];

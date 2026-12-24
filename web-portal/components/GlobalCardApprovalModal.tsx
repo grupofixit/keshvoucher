@@ -23,7 +23,7 @@ interface PendingCardRequest {
  * Emite alerta sonoro suave de 2 tons (Web Audio API) + vibração háptica
  * quando chega um novo pedido pendente de aprovação do Cartão Virtual.
  */
-function notifyNewCardApprovalAlert(): void {
+export function notifyNewCardApprovalAlert(): void {
   if (typeof window === 'undefined') return;
 
   try {

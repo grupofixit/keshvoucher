@@ -31,6 +31,7 @@ import {
   Lock,
   Receipt,
   Contact,
+  UserCheck,
 } from 'lucide-react';
 
 interface DashboardSidebarProps {
@@ -196,6 +197,13 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
           label: 'Backoffice FixIT',
           icon: ShieldCheck,
           badge: 'Escrow',
+          roles: ['SUPER_ADMIN'],
+        },
+        {
+          id: 'verifications' as TabType,
+          label: 'Verificar Contas',
+          icon: UserCheck,
+          badge: 'KYC',
           roles: ['SUPER_ADMIN'],
         },
       ],

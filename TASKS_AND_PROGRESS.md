@@ -790,3 +790,13 @@
   - Em `RedeemVoucher`, o voucher queimado e o novo KeshPin de troco gerado no Split passam a vincular `buyer_phone` / `recipient_phone` ao `CustomerPhone` de quem realizou o resgate/split (mesmo quando o PIN original foi emitido por outra conta ou agente).
 - **Backend (`backend/cmd/server/main.go`)**:
   - Corrigida a query em `POST /api/v1/groups/{id}/deposit-voucher` para usar `g.wallet_id` e `g.creator_user_id` da tabela `wallet_groups`.
+
+## [2026-12-24] Verificação de Contas pelo Admin + Cobrança POS por Aproximação (NFC)
+- **Backend (`migrations.go`, `auth/service.go`, `topup/account_review.go`, `topup/proximity_charge.go`, `cmd/server/main.go`)**:
+  - Novos registos (`CONSUMER`, `AGENT_POS`, `MERCHANT_ADMIN`) entram com `review_status = 'PENDING'` (contas existentes preservadas como `APPROVED`). Middleware `requireApprovedAccount` bloqueia operações de agente/comerciante enquanto não forem aprovadas.
+  - Adicionadas rotas `GET /api/v1/admin/registrations` e `POST /api/v1/admin/registrations/{userId}/decide` (`APPROVED` ativa e atribui selo; `REJECTED` exige motivo, suspende e revoga sessões).
+  - Adicionadas rotas de cobrança POS por aproximação: `POST /api/v1/proximity/charge` (`mode = 'CHARGE'`, com `display_name` do estabelecimento e `operator_name` do agente), `GET /api/v1/proximity/charges` (visível apenas quando o cliente tem sessão NFC `RECEIVE` ativa), `POST /api/v1/proximity/charges/{id}/accept` (exige PIN + reserva atómica `WAITING -> PROCESSING` sem débito duplo) e `POST /api/v1/proximity/charges/{id}/reject`.
+- **Frontend (`AccountReviewPanel.tsx`, `AccountReviewBanner.tsx`, `NfcChargeTerminal.tsx`, `GlobalNfcChargeModal.tsx`, `PinConfirmModal.tsx`, `DashboardLayout.tsx`, `DashboardSidebar.tsx`, `StorePaymentSection.tsx`, `app/page.tsx`)**:
+  - Adicionada aba `Verificar Contas` (`verifications`) para `SUPER_ADMIN` e aviso `AccountReviewBanner` para contas pendentes/recusadas.
+  - Adicionado `NfcChargeTerminal` no modo Receber para agentes/comerciantes/admins e `GlobalNfcChargeModal` no layout global para exibir popup de pagamento (estabelecimento + agente + PIN + Rejeitar) sempre que o cliente ativa NFC (em `Receber (QR / NFC)` ou ao clicar no Cartão Virtual).
+- **Verificações**: `tsc --noEmit` (`0`), `go vet` + `go build -o kesh_server.exe ./cmd/server/...` (`0`), e suite E2E (`30 PASS / 0 FAIL`).

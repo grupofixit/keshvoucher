@@ -12,6 +12,8 @@ import { DashboardHeader } from './DashboardHeader';
 import { MobileBottomNav } from './MobileBottomNav';
 import { CommandPalette } from './CommandPalette';
 import { GlobalCardApprovalModal } from '../GlobalCardApprovalModal';
+import { GlobalNfcChargeModal } from '../GlobalNfcChargeModal';
+import { AccountReviewBanner } from '../AccountReviewBanner';
 
 export interface DashboardLayoutProps {
   children: React.ReactNode;
@@ -85,6 +87,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
           tabIndex={-1}
           className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-28 lg:pb-10 max-w-6xl w-full mx-auto focus:outline-none"
         >
+          <AccountReviewBanner />
           {children}
         </main>
 
@@ -126,6 +129,9 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
       {/* Global Virtual Card Payment Approval Popup (with 4-digit PIN) */}
       <GlobalCardApprovalModal />
+
+      {/* Global NFC POS Charge Popup (estabelecimento + agente, confirmação com PIN) */}
+      <GlobalNfcChargeModal />
     </div>
   );
 };

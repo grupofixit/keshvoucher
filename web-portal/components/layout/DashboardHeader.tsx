@@ -109,6 +109,10 @@ const tabTitles: Record<TabType, { title: string; subtitle: string }> = {
     title: 'Perfil',
     subtitle: 'KYC, PIN e preferências',
   },
+  verifications: {
+    title: 'Verificar Contas',
+    subtitle: 'Aprovar registos de clientes, agentes e comerciantes',
+  },
   docs: {
     title: 'Como Usar',
     subtitle: 'Guia rápido KeshVoucher',

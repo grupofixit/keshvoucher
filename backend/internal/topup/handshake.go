@@ -51,6 +51,7 @@ type ProximitySession struct {
 	UserID              string    `json:"user_id"`
 	WalletID            string    `json:"wallet_id"`
 	DisplayName         string    `json:"display_name"`
+	OperatorName        string    `json:"operator_name,omitempty"`
 	Role                string    `json:"role"`
 	Mode                string    `json:"mode"`
 	AmountCents         int64     `json:"amount_cents"`
@@ -541,11 +542,11 @@ func (s *TopupService) StartProximityReceive(ctx context.Context, userID, wallet
 	}
 	purpose = strings.TrimSpace(purpose)
 
-	// Cancelar sessões WAITING anteriores do mesmo utilizador
+	// Cancelar sessões RECEIVE WAITING anteriores do mesmo utilizador (não afeta cobranças CHARGE/SEND)
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE proximity_sessions
 		SET status = 'CANCELLED'
-		WHERE user_id = $1 AND status = 'WAITING'
+		WHERE user_id = $1 AND mode = 'RECEIVE' AND status = 'WAITING'
 	`, userID)
 
 	expiresAt := time.Now().UTC().Add(3 * time.Minute)
