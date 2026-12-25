@@ -387,11 +387,11 @@ export const HomeDashboardSection: React.FC<HomeDashboardSectionProps> = ({ onNa
 
   const quickActions = [
     { label: 'Depositar', icon: ArrowDownCircle, onClick: () => onNavigate('cashin'), primary: true },
-    { label: 'Transferir', icon: Send, onClick: () => onNavigate('storepay'), primary: false },
-    { label: 'NFC', icon: Wifi, onClick: handleOpenNfc, primary: false },
+    { label: 'Enviar', icon: Send, onClick: () => onNavigate('storepay'), primary: false },
+    { label: 'Smart NFC', icon: Wifi, onClick: handleOpenNfc, primary: false },
     { label: 'Cartão', icon: CreditCard, onClick: () => onNavigate('card'), primary: false },
-    { label: 'My Pocket', icon: Wallet, onClick: () => onNavigate('pocket'), primary: false },
-    { label: 'Serviços', icon: Zap, onClick: () => onNavigate('bills'), primary: false },
+    { label: 'Vouchers', icon: Wallet, onClick: () => onNavigate('pocket'), primary: false },
+    { label: 'Serviços', icon: Zap, onClick: () => onNavigate('paybill'), primary: false },
   ];
 
   return (
@@ -678,7 +678,7 @@ export const HomeDashboardSection: React.FC<HomeDashboardSectionProps> = ({ onNa
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-extrabold text-slate-900">Últimas Transações</h2>
-            <p className="text-[11px] text-slate-500">Toque numa operação para ver o recibo SHA-256</p>
+            <p className="text-[11px] text-slate-500">Toque numa operação para ver o comprovativo detalhado</p>
           </div>
           <button
             type="button"

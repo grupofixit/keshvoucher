@@ -25,6 +25,8 @@ import {
   Search,
   ArrowLeft,
   ShieldCheck,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 
 type BillCategory = 'Energia' | 'Água' | 'TV' | 'Telecom';
@@ -159,7 +161,7 @@ const DEFAULT_MOZ_PROVIDERS: BillProvider[] = [
 const CATEGORY_ORDER: BillCategory[] = ['Energia', 'Água', 'TV', 'Telecom'];
 
 export const PayBillDemoSection: React.FC = () => {
-  const { token, balanceCents, refreshProfile } = useAuth();
+  const { token, balanceCents, hideBalance, toggleHideBalance, refreshProfile } = useAuth();
 
   const [providers, setProviders] = useState<BillProvider[]>(DEFAULT_MOZ_PROVIDERS);
   const [selectedCategory, setSelectedCategory] = useState<BillCategory>('Energia');
@@ -282,7 +284,7 @@ export const PayBillDemoSection: React.FC = () => {
       }
       setLookupData({
         customer_name:
-          data.customer_name || data.client_name || data.holder_name || 'Cliente Verificado (Demo)',
+          data.customer_name || data.client_name || data.holder_name || 'Titular Verificado',
         reference: data.reference || cleanRef,
         fee_cents: Number(data.fee_cents ?? selectedProvider.fee_cents ?? 0) || 0,
         address_hint: data.address || data.tariff || undefined,
@@ -405,40 +407,57 @@ export const PayBillDemoSection: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Header with "Modo Demo Moçambique" badge */}
-      <div className="kesh-card-gradient rounded-3xl p-5 sm:p-6 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
+      {/* Header with subtle "Ambiente de Demonstração" pill */}
+      <div className="kesh-card-gradient rounded-3xl p-5 sm:p-6 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg ring-1 ring-amber-400/20">
         <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 text-[11px] font-extrabold tracking-wide">
-            <Zap className="w-3.5 h-3.5 text-amber-300" />
-            <span>Modo Demo Moçambique</span>
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-emerald-100 text-[10px] font-bold tracking-wide">
+            <Zap className="w-3 h-3 text-amber-300" />
+            <span>Ambiente de Demonstração</span>
           </div>
           <h2 className="text-lg sm:text-xl font-extrabold tracking-tight">
-            Pagamento de Serviços
+            Pagar Serviços &amp; Recargas
           </h2>
           <p className="text-xs text-emerald-100/85">
             Credelec EDM, Água FIPAG, DStv/GOtv/Zap e recargas móveis diretas com saldo Kesh.
           </p>
         </div>
 
-        <div className="bg-black/20 rounded-2xl px-4 py-2.5 border border-white/10 text-left sm:text-right shrink-0">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200 block">
-            Saldo Disponível
-          </span>
-          <span className="text-xl sm:text-2xl font-black text-white tabular-nums">
-            {formatMT(balanceCents)} <span className="text-amber-300 text-sm">MT</span>
-          </span>
+        <div className="flex items-center justify-between sm:justify-end gap-3 bg-black/20 rounded-2xl px-4 py-2.5 border border-white/10 shrink-0">
+          <div className="text-left sm:text-right">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200 block">
+              Saldo Disponível
+            </span>
+            <span className="text-xl sm:text-2xl font-black text-white tabular-nums">
+              {hideBalance ? (
+                '••••••'
+              ) : (
+                <>
+                  {formatMT(balanceCents)} <span className="text-amber-300 text-sm">MT</span>
+                </>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={toggleHideBalance}
+            aria-label={hideBalance ? 'Mostrar saldo' : 'Ocultar saldo'}
+            title={hideBalance ? 'Mostrar saldo' : 'Ocultar saldo'}
+            className="min-h-[38px] min-w-[38px] rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center text-emerald-100 hover:text-white transition"
+          >
+            {hideBalance ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+          </button>
         </div>
       </div>
 
       {/* Step 3: Crisp Receipt */}
       {receipt ? (
-        <div className="max-w-lg mx-auto kesh-surface p-6 sm:p-7 space-y-5 animate-kesh-pop">
+        <div className="max-w-lg mx-auto kesh-surface rounded-3xl p-6 sm:p-7 space-y-5 animate-kesh-pop">
           <div className="text-center space-y-2">
             <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-8 h-8" />
             </div>
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-extrabold uppercase">
-              Modo Demo Moçambique • Pago
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold uppercase">
+              Pagamento Concluído • Ambiente de Demonstração
             </span>
             <h3 className="text-xl font-black text-slate-900">{receipt.provider_name}</h3>
             <p className="text-3xl font-black text-emerald-700 tabular-nums">
@@ -449,7 +468,7 @@ export const PayBillDemoSection: React.FC = () => {
           {receipt.token && (
             <div className="rounded-2xl bg-slate-950 text-white p-4 space-y-2">
               <span className="text-[10px] font-bold uppercase tracking-widest text-amber-300 block">
-                Código / Token Gerado
+                Código / Token de Recarga
               </span>
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-base sm:text-lg font-black tracking-wider text-emerald-300 tabular-nums break-all">
@@ -458,10 +477,10 @@ export const PayBillDemoSection: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleCopyToken(receipt.token!)}
-                  className="shrink-0 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition"
+                  className="shrink-0 min-h-[38px] px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition"
                 >
                   {copiedToken ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>Copiar</span>
+                  <span>{copiedToken ? 'Copiado' : 'Copiar'}</span>
                 </button>
               </div>
             </div>
@@ -485,14 +504,14 @@ export const PayBillDemoSection: React.FC = () => {
               </span>
             </div>
             <div className="py-2.5 flex items-center justify-between gap-3">
-              <span className="text-slate-500">Taxa</span>
+              <span className="text-slate-500">Taxa de Serviço</span>
               <span className="font-bold text-slate-800 tabular-nums">
                 {formatMT(receipt.fee_cents)} MT
               </span>
             </div>
             {receipt.fingerprint && (
               <div className="py-2.5 flex items-center justify-between gap-3">
-                <span className="text-slate-500">Ref. SHA-256</span>
+                <span className="text-slate-500">Comprovativo</span>
                 <span className="font-mono text-[11px] text-emerald-700 truncate max-w-[200px]">
                   {receipt.fingerprint}
                 </span>
@@ -509,7 +528,7 @@ export const PayBillDemoSection: React.FC = () => {
           </button>
         </div>
       ) : (
-        <div className="kesh-surface p-5 sm:p-6 space-y-6">
+        <div className="kesh-surface rounded-3xl p-5 sm:p-6 space-y-6">
           {errorMsg && (
             <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
@@ -517,67 +536,80 @@ export const PayBillDemoSection: React.FC = () => {
             </div>
           )}
 
-          {/* Category Tabs */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {CATEGORY_ORDER.map((cat) => {
-              const Icon = getCategoryIcon(cat);
-              const active = selectedCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  type="button"
-                  onClick={() => {
-                    setSelectedCategory(cat);
-                    const first = providers.find((p) => p.category === cat);
-                    if (first) handleSelectProvider(first);
-                  }}
-                  className={`min-h-[46px] px-3 py-2.5 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 transition ${
-                    active
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-md shadow-emerald-600/20'
-                      : 'bg-slate-50 hover:bg-emerald-50/60 text-slate-700 border-slate-200'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                  <span>{cat}</span>
-                </button>
-              );
-            })}
+          {/* Clean Category Filter Pills */}
+          <div className="space-y-2">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 block">
+              Categoria do Serviço
+            </span>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {CATEGORY_ORDER.map((cat) => {
+                const Icon = getCategoryIcon(cat);
+                const active = selectedCategory === cat;
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCategory(cat);
+                      const first = providers.find((p) => p.category === cat);
+                      if (first) handleSelectProvider(first);
+                    }}
+                    className={`min-h-[44px] px-3 py-2.5 rounded-2xl border text-xs font-extrabold flex items-center justify-center gap-2 transition ${
+                      active
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-md shadow-emerald-600/20'
+                        : 'bg-slate-50 hover:bg-emerald-50/60 text-slate-700 border-slate-200'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{cat}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          {/* Provider Cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            {providersByCategory.map((prov) => {
-              const active = selectedProvider.id === prov.id;
-              return (
-                <button
-                  key={prov.id}
-                  type="button"
-                  onClick={() => handleSelectProvider(prov)}
-                  className={`p-3.5 rounded-2xl border text-left transition ${
-                    active
-                      ? 'bg-emerald-50/80 border-emerald-500 ring-2 ring-emerald-500/20'
-                      : 'bg-white hover:bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  <span className="text-xs sm:text-sm font-extrabold text-slate-900 block">
-                    {prov.name}
-                  </span>
-                  <span className="text-[10px] font-semibold text-slate-500 tabular-nums">
-                    {prov.fee_cents && prov.fee_cents > 0
-                      ? `Taxa: ${formatMT(prov.fee_cents)} MT`
-                      : 'Sem taxa extra'}
-                  </span>
-                </button>
-              );
-            })}
+          {/* Responsive Provider Cards without mobile overflow */}
+          <div className="space-y-2">
+            <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 block">
+              Fornecedor
+            </span>
+            <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-4 gap-2.5">
+              {providersByCategory.map((prov) => {
+                const active = selectedProvider.id === prov.id;
+                return (
+                  <button
+                    key={prov.id}
+                    type="button"
+                    onClick={() => handleSelectProvider(prov)}
+                    className={`min-h-[64px] p-3.5 rounded-2xl border text-left transition flex flex-col justify-between min-w-0 ${
+                      active
+                        ? 'bg-emerald-50/90 border-emerald-500 ring-2 ring-emerald-500/20'
+                        : 'bg-white hover:bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <span className="text-xs sm:text-sm font-extrabold text-slate-900 truncate block">
+                      {prov.name}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-500 tabular-nums mt-1 block">
+                      {prov.fee_cents && prov.fee_cents > 0
+                        ? `Taxa: ${formatMT(prov.fee_cents)} MT`
+                        : 'Sem taxa adicional'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-2 border-t border-slate-100">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 pt-4 border-t border-slate-100">
             {/* Step 1: Validate Reference */}
-            <form onSubmit={handleLookup} className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-700">
-                  1. Validar {selectedProvider.name}
+            <form onSubmit={handleLookup} className="rounded-2xl bg-slate-50/70 border border-slate-200/80 p-4 sm:p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-black flex items-center justify-center shrink-0">
+                  1
+                </span>
+                <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                  Validar {selectedProvider.name}
                 </span>
               </div>
 
@@ -585,7 +617,7 @@ export const PayBillDemoSection: React.FC = () => {
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   {selectedProvider.reference_label}
                 </label>
-                <div className="flex gap-2">
+                <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="text"
                     value={referenceInput}
@@ -594,26 +626,26 @@ export const PayBillDemoSection: React.FC = () => {
                       setLookupData(null);
                     }}
                     placeholder={selectedProvider.reference_placeholder}
-                    className="flex-1 px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="flex-1 min-w-0 min-h-[46px] px-4 py-2.5 rounded-2xl bg-white border border-slate-300 font-mono text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
                     required
                   />
                   <button
                     type="submit"
                     disabled={lookupLoading}
-                    className="min-h-[46px] px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition disabled:opacity-50"
+                    className="min-h-[46px] px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition disabled:opacity-50 shrink-0"
                   >
-                    <Search className="w-4 h-4" />
+                    <Search className="w-4 h-4 text-amber-300" />
                     <span>{lookupLoading ? 'A validar...' : 'Validar'}</span>
                   </button>
                 </div>
               </div>
 
               {lookupData && (
-                <div className="p-4 rounded-2xl bg-emerald-50/80 border border-emerald-200 space-y-1 animate-kesh-pop">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-emerald-900 flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                      {lookupData.customer_name}
+                <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-1 animate-kesh-pop">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                      <span>{lookupData.customer_name}</span>
                     </span>
                     <span className="text-[11px] font-mono font-bold text-emerald-700 tabular-nums">
                       {lookupData.reference}
@@ -628,18 +660,29 @@ export const PayBillDemoSection: React.FC = () => {
             </form>
 
             {/* Step 2: Choose Amount & Pay */}
-            <form onSubmit={handleConfirmStep2} className="space-y-4">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-700">
-                  2. Montante & Confirmação
-                </span>
+            <form onSubmit={handleConfirmStep2} className="rounded-2xl bg-slate-50/70 border border-slate-200/80 p-4 sm:p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`w-6 h-6 rounded-full text-xs font-black flex items-center justify-center shrink-0 ${
+                      lookupData
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-200 text-slate-600'
+                    }`}
+                  >
+                    2
+                  </span>
+                  <span className="text-xs font-extrabold uppercase tracking-wider text-slate-900">
+                    Montante &amp; Confirmação
+                  </span>
+                </div>
                 {lookupData && (
                   <button
                     type="button"
                     onClick={() => setLookupData(null)}
                     className="text-[11px] font-bold text-slate-500 hover:text-slate-800 inline-flex items-center gap-1"
                   >
-                    <ArrowLeft className="w-3 h-3" /> Alterar referência
+                    <ArrowLeft className="w-3 h-3" /> Alterar
                   </button>
                 )}
               </div>
@@ -650,10 +693,10 @@ export const PayBillDemoSection: React.FC = () => {
                     key={preset}
                     type="button"
                     onClick={() => setAmountInput(String(preset))}
-                    className={`px-3 py-1.5 rounded-full text-xs font-extrabold tabular-nums border transition ${
+                    className={`min-h-[34px] px-3 py-1.5 rounded-full text-xs font-extrabold tabular-nums border transition ${
                       amountInput === String(preset)
                         ? 'bg-emerald-600 text-white border-emerald-600'
-                        : 'bg-slate-50 hover:bg-emerald-50 text-slate-700 border-slate-200'
+                        : 'bg-white hover:bg-emerald-50 text-slate-700 border-slate-200'
                     }`}
                   >
                     {preset} MT
@@ -671,14 +714,14 @@ export const PayBillDemoSection: React.FC = () => {
                   value={amountInput}
                   onChange={(e) => setAmountInput(e.target.value)}
                   placeholder="Ex: 500"
-                  className="w-full px-4 py-3 rounded-2xl border border-slate-300 font-bold text-base tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl bg-white border border-slate-300 font-black text-base tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   required
                 />
               </div>
 
-              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5 text-xs">
+              <div className="rounded-2xl bg-white border border-slate-200/80 p-3.5 space-y-1.5 text-xs">
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Valor</span>
+                  <span className="text-slate-500">Valor do serviço</span>
                   <span className="font-bold text-slate-800 tabular-nums">
                     {formatMT(amountCents)} MT
                   </span>
@@ -689,7 +732,7 @@ export const PayBillDemoSection: React.FC = () => {
                     {formatMT(feeCents)} MT
                   </span>
                 </div>
-                <div className="flex justify-between pt-1.5 border-t border-slate-200 font-extrabold text-sm">
+                <div className="flex justify-between pt-1.5 border-t border-slate-100 font-extrabold text-sm">
                   <span className="text-slate-900">Total a Pagar</span>
                   <span className="text-emerald-700 tabular-nums">{formatMT(totalCents)} MT</span>
                 </div>
@@ -702,7 +745,7 @@ export const PayBillDemoSection: React.FC = () => {
               >
                 {paying
                   ? 'A processar...'
-                  : `Pagar ${formatMT(totalCents)} MT`}
+                  : `Confirmar Pagamento • ${formatMT(totalCents)} MT`}
               </button>
             </form>
           </div>

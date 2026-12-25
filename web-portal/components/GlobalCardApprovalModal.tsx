@@ -6,7 +6,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useAuth } from './AuthContext';
-import { API_BASE_URL } from '../lib/api';
+import { apiFetch } from '../lib/http';
 import { PinConfirmModal } from './PinConfirmModal';
 
 interface PendingCardRequest {
@@ -79,22 +79,15 @@ export const GlobalCardApprovalModal: React.FC = () => {
 
   const pollPending = useCallback(async () => {
     if (!token || decidingRef.current) return;
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/card/approvals/pending`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const list: PendingCardRequest[] = await res.json();
-      if (!Array.isArray(list)) return;
+    const res = await apiFetch<PendingCardRequest[]>('/api/v1/card/approvals/pending');
+    if (!res.ok || !Array.isArray(res.data)) return;
 
-      const nextPending = list.find((r) => !dismissedIdsRef.current.has(r.id)) || null;
-      setActiveRequest((prev) => {
-        if (prev && list.some((r) => r.id === prev.id)) return prev;
-        return nextPending;
-      });
-    } catch {
-      // Silencioso em background polling
-    }
+    const list = res.data;
+    const nextPending = list.find((r) => !dismissedIdsRef.current.has(r.id)) || null;
+    setActiveRequest((prev) => {
+      if (prev && list.some((r) => r.id === prev.id)) return prev;
+      return nextPending;
+    });
   }, [token]);
 
   useEffect(() => {
@@ -137,20 +130,15 @@ export const GlobalCardApprovalModal: React.FC = () => {
     decidingRef.current = true;
     const reqId = activeRequest.id;
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/card/approvals/${reqId}/decide`, {
+      const res = await apiFetch(`/api/v1/card/approvals/${encodeURIComponent(reqId)}/decide`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
         body: JSON.stringify({
           decision,
           ...(pin ? { pin } : {}),
         }),
       });
-      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Erro ao processar decisão do cartão virtual.');
+        throw new Error(res.error || 'Erro ao processar decisão do cartão virtual.');
       }
       dismissedIdsRef.current.add(reqId);
       setActiveRequest(null);
@@ -168,7 +156,7 @@ export const GlobalCardApprovalModal: React.FC = () => {
   return (
     <PinConfirmModal
       isOpen={Boolean(activeRequest)}
-      title="Confirmar Pagamento"
+      title="Confirmar Pagamento com Cartão"
       recipient={activeRequest.merchant_name}
       amountCents={activeRequest.amount_cents}
       purpose={activeRequest.purpose || 'Pagamento com Cartão Virtual Kesh'}

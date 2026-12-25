@@ -86,8 +86,17 @@ export const SecurityAuditModal: React.FC<SecurityAuditModalProps> = ({ isOpen, 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-      <div className="w-full max-w-3xl bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl text-white space-y-6 max-h-[90vh] flex flex-col">
+    <div
+      className="fixed inset-0 z-[110] bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Centro de Segurança e Sessões"
+      onClick={onClose}
+    >
+      <div
+        className="w-full sm:max-w-3xl bg-slate-900 border border-slate-800 rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 shadow-2xl text-white space-y-5 max-h-[92vh] flex flex-col safe-bottom animate-slide-up"
+        onClick={(e) => e.stopPropagation()}
+      >
         {/* Topo do Modal */}
         <div className="flex items-center justify-between border-b border-slate-800 pb-4">
           <div className="flex items-center space-x-3">

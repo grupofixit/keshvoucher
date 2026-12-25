@@ -59,18 +59,21 @@ export const Header: React.FC<HeaderProps> = ({ activeTab, setActiveTab }) => {
   const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false);
 
   const allTabs = [
-    { id: 'backoffice', label: '1. Backoffice FixIT', icon: ShieldCheck, badge: 'Escrow & Taxas', roles: ['SUPER_ADMIN'] },
-    { id: 'developer', label: '2. Portal Dev', icon: Code2, badge: 'API & Webhooks', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN'] },
-    { id: 'enterprise', label: 'Operações Pro', icon: Briefcase, badge: 'DLQ, Batch & Float', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS'] },
-    { id: 'agent', label: '3. Terminal POS', icon: Printer, badge: 'Talão + Código 6D', roles: ['SUPER_ADMIN', 'AGENT_POS'] },
-    { id: 'split', label: '4. Split & Troco', icon: Scissors, badge: 'Conta Kesh Only', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-    { id: 'history', label: 'Histórico & Rastreio', icon: History, badge: 'SHA-256 Ledger', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-    { id: 'vas', label: '5. Recargas & VAS', icon: Zap, badge: 'Vodacom, EDM, Credelec', roles: ['SUPER_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-    { id: 'arcade', label: '6. Kesh Arcade', icon: Sparkles, badge: 'Roda 6 Slots (5% Win)', roles: ['SUPER_ADMIN', 'CONSUMER'] },
-    { id: 'pillars', label: 'Hub 8 Pilares', icon: Compass, badge: 'Gift, Links & Cash-Out', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-    { id: 'ussd', label: '7. USSD (*777#)', icon: Smartphone, badge: 'Registo KYC + Login', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-    { id: 'profile', label: '8. Perfil & Carteira', icon: User, badge: 'Conta, KYC & PIN', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-    { id: 'docs', label: 'Como Usar', icon: BookOpen, badge: 'Ajuda', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'home', label: 'Início', icon: Compass, badge: 'Carteira', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'storepay', label: 'Enviar & Receber', icon: Zap, badge: 'QR & Loja', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'cashin', label: 'Depositar & KeshPin', icon: Coins, badge: 'Mobile Money', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'backoffice', label: 'Backoffice & Custódia', icon: ShieldCheck, badge: 'Custódia & Taxas', roles: ['SUPER_ADMIN'] },
+    { id: 'developer', label: 'API & Integrações', icon: Code2, badge: 'SDK & Webhooks', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN'] },
+    { id: 'enterprise', label: 'Operações em Lote', icon: Briefcase, badge: 'Empresas', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS'] },
+    { id: 'agent', label: 'Terminal POS', icon: Printer, badge: 'Agente', roles: ['SUPER_ADMIN', 'AGENT_POS'] },
+    { id: 'split', label: 'Dividir & Juntar PINs', icon: Scissors, badge: 'KeshPin', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'history', label: 'Extrato', icon: History, badge: 'Comprovativos', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'vas', label: 'Pacotes & Recargas', icon: Zap, badge: 'Vodacom, EDM', roles: ['SUPER_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'arcade', label: 'Roda de Prémios', icon: Sparkles, badge: 'Prémios', roles: ['SUPER_ADMIN', 'CONSUMER'] },
+    { id: 'pillars', label: 'Presentes, Links & Saque', icon: Compass, badge: 'Vouchers', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'ussd', label: 'Simulador *777#', icon: Smartphone, badge: 'USSD', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'profile', label: 'Perfil & Segurança', icon: User, badge: 'Conta & PIN', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+    { id: 'docs', label: 'Ajuda & Guia', icon: BookOpen, badge: 'Guia', roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
   ];
 
   const currentRole = user?.role || 'CONSUMER';

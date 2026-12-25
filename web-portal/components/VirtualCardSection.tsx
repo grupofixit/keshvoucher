@@ -771,7 +771,7 @@ export const VirtualCardSection: React.FC = () => {
 
       setFeedback({
         type: 'success',
-        text: `Pedido enviado para aprovação do cliente (${formatMT(data.amount_cents)} MT). Aguardando confirmação estilo Capitec...`,
+        text: `Pedido enviado para aprovação do cliente (${formatMT(data.amount_cents)} MT). A aguardar confirmação por PIN...`,
       });
       setKvcDigits('');
       setCard16Digits('');
@@ -829,7 +829,7 @@ export const VirtualCardSection: React.FC = () => {
             <div className="space-y-1">
               <span className="inline-flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950">
                 <ShieldCheck className="w-3.5 h-3.5" />
-                Pedido de Aprovação (Estilo Capitec)
+                Pedido de Aprovação do Cartão Virtual
               </span>
               <h3 className="text-lg font-black mt-1">
                 {req.merchant_name} solicitou{' '}
@@ -1104,7 +1104,7 @@ export const VirtualCardSection: React.FC = () => {
                     Toque no cartão para abrir em{' '}
                     <strong>ecrã inteiro horizontal</strong> ou apresente este{' '}
                     <strong>código de barras</strong> ao agente/loja. Receberá um pedido
-                    instantâneo para <strong>aprovar com PIN</strong> (estilo Capitec).
+                    instantâneo no seu ecrã para <strong>aprovar com PIN</strong>.
                   </p>
 
                   <MinimalBarcodeSVG value={card.barcode_value} />

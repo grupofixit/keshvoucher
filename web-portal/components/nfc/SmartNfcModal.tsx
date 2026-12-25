@@ -15,6 +15,7 @@ import {
   ArrowUpRight,
   ShieldCheck,
   Smartphone,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { formatMT, generateIdempotencyKey } from '../../lib/api';
@@ -37,6 +38,55 @@ function parseMTToCents(str: string): number {
 }
 
 /**
+ * Renderiza os 4 dígitos do Código Tap com visual premium de terminal Contactless / Apple Pay.
+ */
+const TapCodeDigitsCard: React.FC<{
+  code: string;
+  label: string;
+  helper: string;
+  qrUrl?: string;
+}> = ({ code, label, helper, qrUrl }) => {
+  const digits = code.trim().split('');
+  return (
+    <div className="rounded-3xl bg-gradient-to-br from-slate-950 via-emerald-950/60 to-slate-950 border border-emerald-500/30 p-4 sm:p-5 shadow-inner space-y-4">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/25 text-emerald-300 text-[10px] font-black uppercase tracking-wider">
+          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+          <span>{label}</span>
+        </span>
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-300">
+          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+          Ativo 1:1
+        </span>
+      </div>
+
+      <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="w-full sm:flex-1 space-y-2.5 text-center sm:text-left">
+          {/* 4 Individual Hardware Keycaps */}
+          <div className="flex items-center justify-center sm:justify-start gap-2">
+            {digits.map((d, idx) => (
+              <span
+                key={idx}
+                className="w-12 h-14 sm:w-13 sm:h-15 rounded-2xl bg-slate-900/95 border border-amber-400/35 shadow-lg shadow-black/40 flex items-center justify-center font-mono text-2xl sm:text-3xl font-black text-amber-300 tabular-nums"
+              >
+                {d}
+              </span>
+            ))}
+          </div>
+          <p className="text-[11px] text-slate-300 leading-relaxed">{helper}</p>
+        </div>
+
+        {qrUrl && (
+          <div className="shrink-0 p-1.5 rounded-2xl bg-white shadow-md">
+            <KeshQRCode value={qrUrl} sizePx={104} className="!p-1.5 !rounded-xl !shadow-none !border-0" />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/**
  * Interface Única Partilhada Smart NFC (1:1 Anti-Colisão • C2C, C2B, B2C, B2B).
  * - Descarta instantaneamente qualquer sessão ao fechar o modal, pressionar Escape ou trocar de aba.
  * - Evita colisões em mercados densos através de Código Tap 4D efémero + QR Tap + Web NFC NDEF.
@@ -47,7 +97,7 @@ export const SmartNfcModal: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [tab, setTab] = useState<'tap' | 'charge' | 'receive'>('tap');
 
-  // Modo 1: Aproximar / Pagar
+  // Modo 1: Aproximar / Tap
   const [counterCodeInput, setCounterCodeInput] = useState('');
   const [claiming, setClaiming] = useState(false);
   const [matchedOpenReceiver, setMatchedOpenReceiver] = useState<SmartNfcSessionData | null>(null);
@@ -97,7 +147,7 @@ export const SmartNfcModal: React.FC = () => {
     setQrScanTarget(null);
   }, [stopSession]);
 
-  // Escuta abertura global de qualquer ponto da app (Home, Transferir, POS, Cartão Virtual)
+  // Escuta abertura global de qualquer ponto da app (Home, Enviar, Cabeçalho, Barra Lateral, Cartão Virtual)
   useEffect(() => {
     setWebNfcAvailable(typeof window !== 'undefined' && 'NDEFReader' in window);
 
@@ -132,6 +182,7 @@ export const SmartNfcModal: React.FC = () => {
       window.removeEventListener('kesh:open-smart-nfc', onOpen);
       window.removeEventListener('kesh:nfc-payment-completed', onPaymentDone);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stopSession]);
 
   // Fechar com Escape descartando a sessão instantaneamente
@@ -147,7 +198,7 @@ export const SmartNfcModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen, handleClose]);
 
-  // No modo "tap" (Aproximar / Pagar), liga automaticamente o Tap 1:1 do cliente
+  // No modo "tap" (Aproximar / Tap), liga automaticamente o Tap 1:1 do cliente
   useEffect(() => {
     if (!isOpen || !token) return;
     if (tab === 'tap') {
@@ -250,7 +301,7 @@ export const SmartNfcModal: React.FC = () => {
       }),
     });
     if (!res.ok) {
-      throw new Error(res.error || 'Não foi possível concluir o envio NFC.');
+      throw new Error(res.error || 'Não foi possível concluir o envio por aproximação.');
     }
     setPendingFreePayPin(false);
     setFreePayReceipt({
@@ -301,7 +352,8 @@ export const SmartNfcModal: React.FC = () => {
 
   if (!isOpen) return null;
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'https://kesh.grupofixit.co.mz';
+  const origin =
+    typeof window !== 'undefined' ? window.location.origin : 'https://kesh.grupofixit.co.mz';
   const tapQrUrl = session?.ephemeral_token
     ? `${origin}/?tap=${encodeURIComponent(session.ephemeral_token)}`
     : session?.tap_code
@@ -311,79 +363,89 @@ export const SmartNfcModal: React.FC = () => {
   return (
     <>
       <div
-        className="fixed inset-0 z-[125] bg-slate-950/88 backdrop-blur-md flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+        className="fixed inset-0 z-[120] bg-slate-950/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Smart NFC KeshVoucher"
         onClick={handleClose}
       >
         <div
-          className="w-full max-w-lg bg-slate-900 text-white rounded-3xl border border-emerald-500/30 shadow-2xl overflow-hidden my-auto"
+          className="w-full sm:max-w-lg bg-slate-900 text-white rounded-t-3xl sm:rounded-3xl border border-emerald-500/30 shadow-2xl overflow-hidden max-h-[94vh] overflow-y-auto safe-bottom animate-slide-up"
           onClick={(e) => e.stopPropagation()}
         >
+          {/* Mobile grab handle */}
+          <div className="sm:hidden pt-2.5 flex justify-center">
+            <span className="w-10 h-1 rounded-full bg-white/20" />
+          </div>
+
           {/* Header */}
-          <div className="px-5 pt-5 pb-3 flex items-center justify-between border-b border-white/10">
-            <div className="flex items-center gap-2.5">
-              <span className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center">
+          <div className="px-5 pt-4 pb-3.5 flex items-center justify-between border-b border-white/10">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="relative w-10 h-10 rounded-2xl bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 flex items-center justify-center shrink-0">
                 <Wifi className="w-5 h-5" />
-              </span>
-              <div>
-                <h2 className="text-base font-black tracking-tight">Smart NFC • Tap 1:1</h2>
-                <p className="text-[11px] text-slate-400">
-                  Isolamento anti-colisão • Descartado ao fechar
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-base font-black tracking-tight truncate">
+                  Smart NFC • Tap 1:1
+                </h2>
+                <p className="text-[11px] text-slate-400 truncate">
+                  Emparelhamento exclusivo sem colisões • Encerra ao fechar
                 </p>
               </div>
             </div>
             <button
               type="button"
               onClick={handleClose}
-              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 transition"
+              className="min-h-[38px] min-w-[38px] rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 flex items-center justify-center transition shrink-0"
               aria-label="Fechar Smart NFC"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          {/* 3 Smart Tabs */}
-          <div className="grid grid-cols-3 gap-1.5 p-2.5 bg-slate-950/60 text-xs font-black">
+          {/* 3 Clean Segmented Tabs */}
+          <div className="grid grid-cols-3 gap-1.5 p-2 bg-slate-950/70 border-b border-white/5 text-xs font-extrabold">
             <button
               type="button"
               onClick={() => setTab('tap')}
-              className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition ${
+              className={`min-h-[42px] px-2 py-2 rounded-xl flex items-center justify-center gap-1.5 transition ${
                 tab === 'tap'
-                  ? 'bg-emerald-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20'
+                  : 'text-slate-400 hover:text-white hover:bg-white/5'
               }`}
             >
-              <Smartphone className="w-3.5 h-3.5" />
-              Pagar / Tap
+              <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Aproximar / Tap</span>
             </button>
             <button
               type="button"
               onClick={() => setTab('charge')}
-              className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition ${
+              className={`min-h-[42px] px-2 py-2 rounded-xl flex items-center justify-center gap-1.5 transition ${
                 tab === 'charge'
-                  ? 'bg-emerald-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20'
+                  : 'text-slate-400 hover:text-white hover:bg-white/5'
               }`}
             >
-              <ArrowDownLeft className="w-3.5 h-3.5" />
-              Cobrar
+              <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Cobrar</span>
             </button>
             <button
               type="button"
               onClick={() => setTab('receive')}
-              className={`py-2.5 rounded-xl flex items-center justify-center gap-1.5 transition ${
+              className={`min-h-[42px] px-2 py-2 rounded-xl flex items-center justify-center gap-1.5 transition ${
                 tab === 'receive'
-                  ? 'bg-emerald-500 text-slate-950 shadow'
-                  : 'text-slate-400 hover:text-white'
+                  ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-500/20'
+                  : 'text-slate-400 hover:text-white hover:bg-white/5'
               }`}
             >
-              <ArrowUpRight className="w-3.5 h-3.5" />
-              Receber
+              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Receber</span>
             </button>
           </div>
 
           <div className="p-5 space-y-4">
             {error && (
-              <div className="flex items-start justify-between gap-2 p-3 rounded-2xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs">
+              <div className="flex items-start justify-between gap-2 p-3.5 rounded-2xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs">
                 <div className="flex items-start gap-2">
                   <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{error}</span>
@@ -392,7 +454,7 @@ export const SmartNfcModal: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void startTapReady(true)}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-500 text-slate-950 font-black text-[11px] shrink-0"
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-black text-[11px] shrink-0"
                   >
                     Ativar NFC
                   </button>
@@ -400,53 +462,53 @@ export const SmartNfcModal: React.FC = () => {
               </div>
             )}
 
-            {/* ==================== ABA 1: PAGAR / APROXIMAR ==================== */}
+            {/* ==================== ABA 1: APROXIMAR / TAP ==================== */}
             {tab === 'tap' && (
               <div className="space-y-4">
                 {freePayReceipt ? (
-                  <div className="p-5 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 text-center space-y-3 animate-kesh-pop">
+                  <div className="p-5 rounded-3xl bg-emerald-500/15 border border-emerald-400/40 text-center space-y-3 animate-kesh-pop">
                     <CheckCircle2 className="w-14 h-14 text-emerald-400 mx-auto" />
-                    <h3 className="text-lg font-black text-emerald-300">Pagamento NFC Enviado!</h3>
+                    <h3 className="text-lg font-black text-emerald-300">Pagamento Concluído!</h3>
                     <p className="text-3xl font-black tabular-nums">
                       {formatMT(freePayReceipt.amountCents)}{' '}
                       <span className="text-sm text-emerald-300">MT</span>
                     </p>
                     <p className="text-xs text-slate-300">
-                      Para: <strong>{freePayReceipt.recipient}</strong>
+                      Destinatário: <strong>{freePayReceipt.recipient}</strong>
                     </p>
                     {freePayReceipt.fingerprint && (
-                      <p className="font-mono text-[10px] bg-black/40 text-emerald-200 px-2.5 py-1 rounded-lg break-all">
-                        {freePayReceipt.fingerprint}
+                      <p className="font-mono text-[10px] bg-black/40 text-emerald-200 px-2.5 py-1.5 rounded-xl break-all">
+                        Comprovativo: {freePayReceipt.fingerprint}
                       </p>
                     )}
                     <button
                       type="button"
                       onClick={handleClose}
-                      className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
+                      className="w-full min-h-[46px] py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
                     >
                       Concluir
                     </button>
                   </div>
                 ) : matchedOpenReceiver ? (
-                  <div className="p-4 rounded-2xl bg-white/5 border border-emerald-400/30 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <span className="text-[10px] uppercase font-bold text-emerald-300">
-                          Emparelhado 1:1 com
+                  <div className="p-4 rounded-3xl bg-white/5 border border-emerald-400/30 space-y-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-[10px] uppercase font-bold text-emerald-300 block">
+                          Ligação 1:1 estabelecida com
                         </span>
-                        <p className="text-base font-black text-white">
+                        <p className="text-base font-black text-white truncate">
                           {matchedOpenReceiver.display_name}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => setMatchedOpenReceiver(null)}
-                        className="text-xs text-slate-400 hover:text-white"
+                        className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-slate-300 hover:text-white shrink-0"
                       >
-                        Trocar
+                        Alterar
                       </button>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-300 mb-1">
                           Valor a Pagar (MT)
@@ -457,7 +519,7 @@ export const SmartNfcModal: React.FC = () => {
                           value={freePayAmountMT}
                           onChange={(e) => setFreePayAmountMT(e.target.value)}
                           placeholder="Ex: 150"
-                          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-white/15 text-sm font-black tabular-nums text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl bg-slate-950 border border-white/15 text-base font-black tabular-nums text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
                       <div>
@@ -468,7 +530,7 @@ export const SmartNfcModal: React.FC = () => {
                           type="text"
                           value={freePayPurpose}
                           onChange={(e) => setFreePayPurpose(e.target.value)}
-                          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-white/15 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl bg-slate-950 border border-white/15 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
                     </div>
@@ -487,49 +549,49 @@ export const SmartNfcModal: React.FC = () => {
                         setError(null);
                         setPendingFreePayPin(true);
                       }}
-                      className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
+                      className="w-full min-h-[48px] py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black transition"
                     >
                       Confirmar com PIN
                     </button>
                   </div>
                 ) : (
                   <>
-                    {/* Meu Código Tap 4D ao vivo (para o cobrador enviar cobrança direta 1:1) */}
-                    <div className="rounded-2xl bg-slate-950/80 border border-emerald-500/25 p-4 text-center space-y-2">
-                      <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 text-[10px] font-black uppercase">
-                        <ShieldCheck className="w-3.5 h-3.5" />O Meu Código Tap (1-para-1)
+                    {/* Passo 1: Meu Código Tap 4D ao vivo */}
+                    {loading ? (
+                      <div className="rounded-3xl bg-slate-950/80 border border-emerald-500/25 p-6 text-center space-y-2">
+                        <RefreshCw className="w-6 h-6 text-emerald-400 animate-spin mx-auto" />
+                        <p className="text-xs font-semibold text-slate-300">
+                          A preparar o seu código de aproximação...
+                        </p>
                       </div>
-                      {loading ? (
-                        <p className="text-sm text-slate-400 py-3">A gerar código efémero...</p>
-                      ) : session?.tap_code ? (
-                        <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-1">
-                          <div>
-                            <p className="font-mono text-4xl font-black tracking-[0.25em] text-emerald-400 tabular-nums">
-                              {session.tap_code}
-                            </p>
-                            <p className="text-[11px] text-slate-400 mt-1">
-                              Mostre estes 4 dígitos ao caixa/amigo para receber o popup de pagamento
-                            </p>
-                          </div>
-                          {tapQrUrl && <KeshQRCode value={tapQrUrl} sizePx={104} />}
-                        </div>
-                      ) : (
+                    ) : session?.tap_code ? (
+                      <TapCodeDigitsCard
+                        code={session.tap_code}
+                        label="1. O Meu Código Tap (1-para-1)"
+                        helper="Mostre estes 4 dígitos ou o QR ao caixa/amigo para receber o pedido de pagamento no seu ecrã."
+                        qrUrl={tapQrUrl}
+                      />
+                    ) : (
+                      <div className="rounded-3xl bg-slate-950/80 border border-emerald-500/25 p-5 text-center space-y-3">
+                        <p className="text-xs text-slate-300">
+                          Gere um código descartável de 4 dígitos para receber um pedido de pagamento.
+                        </p>
                         <button
                           type="button"
                           onClick={() => void startTapReady(true)}
-                          className="px-4 py-2 rounded-xl bg-emerald-500 text-slate-950 text-xs font-black"
+                          className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
                         >
                           Gerar Código Tap
                         </button>
-                      )}
-                    </div>
+                      </div>
+                    )}
 
-                    {/* Ou digitar / ler o Código 4D da cobrança no balcão */}
-                    <div className="rounded-2xl bg-white/5 border border-white/10 p-4 space-y-2.5">
-                      <label className="block text-xs font-bold text-slate-200">
-                        Ou introduza o Código 4D exibido no terminal/amigo:
+                    {/* Passo 2: Digitar ou ler o Código 4D da cobrança */}
+                    <div className="rounded-3xl bg-white/5 border border-white/10 p-4 space-y-3">
+                      <label className="block text-xs font-extrabold text-slate-200">
+                        2. Ou digite o Código de 4 dígitos exibido no terminal / amigo
                       </label>
-                      <div className="flex gap-2">
+                      <div className="flex flex-col sm:flex-row gap-2">
                         <input
                           type="text"
                           inputMode="numeric"
@@ -537,24 +599,27 @@ export const SmartNfcModal: React.FC = () => {
                           value={counterCodeInput}
                           onChange={(e) => setCounterCodeInput(e.target.value)}
                           placeholder="Ex: 4829"
-                          className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-white/15 font-mono text-lg font-black tracking-widest text-center text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          className="flex-1 min-h-[48px] px-4 py-2.5 rounded-2xl bg-slate-950 border border-white/15 font-mono text-lg font-black tracking-[0.22em] text-center text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
-                        <button
-                          type="button"
-                          disabled={claiming || !counterCodeInput.trim()}
-                          onClick={() => void handleClaimCode()}
-                          className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition disabled:opacity-50"
-                        >
-                          {claiming ? '...' : 'Pagar'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setQrScanTarget('claim')}
-                          className="px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-emerald-300 text-xs font-bold flex items-center gap-1 transition"
-                          title="Ler QR da cobrança"
-                        >
-                          <QrCode className="w-4 h-4" />
-                        </button>
+                        <div className="grid grid-cols-2 sm:flex gap-2">
+                          <button
+                            type="button"
+                            disabled={claiming || !counterCodeInput.trim()}
+                            onClick={() => void handleClaimCode()}
+                            className="min-h-[48px] px-5 py-2.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition disabled:opacity-50"
+                          >
+                            {claiming ? 'A ligar...' : 'Pagar'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setQrScanTarget('claim')}
+                            className="min-h-[48px] px-3.5 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-amber-300 text-xs font-extrabold flex items-center justify-center gap-1.5 transition"
+                            title="Ler QR da cobrança"
+                          >
+                            <QrCode className="w-4 h-4 shrink-0" />
+                            <span>Ler QR</span>
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </>
@@ -567,7 +632,7 @@ export const SmartNfcModal: React.FC = () => {
               <div className="space-y-4">
                 {session && session.mode === 'CHARGE' ? (
                   session.status === 'COMPLETED' ? (
-                    <div className="p-5 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 text-center space-y-3 animate-kesh-pop">
+                    <div className="p-5 rounded-3xl bg-emerald-500/15 border border-emerald-400/40 text-center space-y-3 animate-kesh-pop">
                       <CheckCircle2 className="w-16 h-16 text-emerald-400 mx-auto" />
                       <h3 className="text-xl font-black text-emerald-300">Pagamento Recebido!</h3>
                       <p className="text-3xl font-black tabular-nums">
@@ -580,8 +645,8 @@ export const SmartNfcModal: React.FC = () => {
                         </p>
                       )}
                       {session.fingerprint && (
-                        <p className="font-mono text-[10px] bg-black/40 text-emerald-200 px-2.5 py-1 rounded-lg break-all">
-                          {session.fingerprint}
+                        <p className="font-mono text-[10px] bg-black/40 text-emerald-200 px-2.5 py-1.5 rounded-xl break-all">
+                          Comprovativo: {session.fingerprint}
                         </p>
                       )}
                       <button
@@ -591,56 +656,50 @@ export const SmartNfcModal: React.FC = () => {
                           setChargeAmountMT('');
                           setTargetCustomerCode('');
                         }}
-                        className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
+                        className="w-full min-h-[46px] py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
                       >
                         Nova Cobrança
                       </button>
                     </div>
                   ) : (
-                    <div className="text-center space-y-4 py-2">
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-black uppercase">
-                        <Wifi className="w-3.5 h-3.5 animate-pulse" />
-                        {session.status === 'PAIRED'
-                          ? 'No ecrã do cliente — A aguardar PIN'
-                          : 'A aguardar aproximação / código'}
-                      </span>
-                      <p className="text-4xl font-black tabular-nums">
-                        {formatMT(session.amount_cents)}{' '}
-                        <span className="text-lg text-emerald-400">MT</span>
-                      </p>
+                    <div className="space-y-4">
+                      <div className="text-center space-y-2 py-1">
+                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/30 text-emerald-300 text-[11px] font-black uppercase">
+                          <Wifi className="w-3.5 h-3.5 animate-pulse" />
+                          {session.status === 'PAIRED'
+                            ? 'Enviado ao cliente • A aguardar PIN'
+                            : 'A aguardar pagamento'}
+                        </span>
+                        <p className="text-4xl font-black tabular-nums">
+                          {formatMT(session.amount_cents)}{' '}
+                          <span className="text-lg text-emerald-400">MT</span>
+                        </p>
+                      </div>
 
                       {session.tap_code && (
-                        <div className="flex flex-col sm:flex-row items-center justify-center gap-4 bg-slate-950/80 border border-emerald-500/25 rounded-2xl p-4">
-                          <div>
-                            <span className="text-[10px] uppercase font-bold text-slate-400 block">
-                              Código Tap da Cobrança
-                            </span>
-                            <span className="font-mono text-4xl font-black tracking-[0.25em] text-emerald-400 tabular-nums">
-                              {session.tap_code}
-                            </span>
-                            <p className="text-[11px] text-slate-400 mt-1">
-                              O pagador digita estes 4 dígitos ou lê o QR ao lado
-                            </p>
-                          </div>
-                          {tapQrUrl && <KeshQRCode value={tapQrUrl} sizePx={124} />}
-                        </div>
+                        <TapCodeDigitsCard
+                          code={session.tap_code}
+                          label="Código Tap da Cobrança"
+                          helper="Peça ao cliente para digitar estes 4 dígitos em Aproximar / Tap ou ler o QR ao lado."
+                          qrUrl={tapQrUrl}
+                        />
                       )}
 
                       <button
                         type="button"
                         onClick={stopSession}
-                        className="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/30 text-xs font-black transition"
+                        className="w-full min-h-[46px] py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/30 text-xs font-black transition"
                       >
                         Cancelar Cobrança
                       </button>
                     </div>
                   )
                 ) : (
-                  <form onSubmit={handleStartChargeSubmit} className="space-y-3">
-                    <p className="text-xs text-slate-300">
-                      Cobre qualquer cliente ou amigo (C2C, Loja ou Agente). O pagador confirma com o seu PIN.
+                  <form onSubmit={handleStartChargeSubmit} className="space-y-3.5">
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Cobre um valor exato a qualquer cliente ou amigo. Quem paga revê os dados e autoriza com o seu PIN.
                     </p>
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-300 mb-1">
                           Valor a Cobrar (MT)
@@ -651,27 +710,27 @@ export const SmartNfcModal: React.FC = () => {
                           value={chargeAmountMT}
                           onChange={(e) => setChargeAmountMT(e.target.value)}
                           placeholder="Ex: 250"
-                          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-white/15 text-sm font-black tabular-nums text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl bg-slate-950 border border-white/15 text-base font-black tabular-nums text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                           required
                         />
                       </div>
                       <div>
                         <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                          Motivo
+                          Descrição / Produto
                         </label>
                         <input
                           type="text"
                           value={chargePurpose}
                           onChange={(e) => setChargePurpose(e.target.value)}
-                          placeholder="Ex: Produto / Conta"
-                          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-white/15 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          placeholder="Ex: Compra na loja"
+                          className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl bg-slate-950 border border-white/15 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
                     </div>
 
                     <div>
                       <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                        Código Tap 4D do Cartão/Cliente (opcional — envia popup direto 1:1)
+                        Código Tap 4 dígitos do Cliente (opcional — envia direto ao ecrã dele)
                       </label>
                       <div className="flex gap-2">
                         <input
@@ -679,16 +738,17 @@ export const SmartNfcModal: React.FC = () => {
                           inputMode="numeric"
                           value={targetCustomerCode}
                           onChange={(e) => setTargetCustomerCode(e.target.value)}
-                          placeholder="Ex: 7314 (ou deixe vazio para gerar código)"
-                          className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-white/15 font-mono text-sm font-bold text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          placeholder="Ex: 7314 (ou deixe em branco)"
+                          className="flex-1 min-w-0 min-h-[46px] px-3.5 py-2.5 rounded-2xl bg-slate-950 border border-white/15 font-mono text-sm font-bold text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                         <button
                           type="button"
                           onClick={() => setQrScanTarget('customer')}
-                          className="px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-emerald-300 text-xs font-bold flex items-center gap-1 transition"
+                          className="min-h-[46px] px-3.5 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-amber-300 text-xs font-extrabold flex items-center gap-1.5 shrink-0 transition"
                           title="Ler QR Tap do cliente"
                         >
                           <QrCode className="w-4 h-4" />
+                          <span>QR</span>
                         </button>
                       </div>
                     </div>
@@ -696,13 +756,13 @@ export const SmartNfcModal: React.FC = () => {
                     <button
                       type="submit"
                       disabled={loading || parseMTToCents(chargeAmountMT) <= 0}
-                      className="w-full py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-black shadow-lg transition disabled:opacity-50"
+                      className="w-full min-h-[48px] py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black shadow-lg transition disabled:opacity-50"
                     >
                       {loading
                         ? 'A iniciar...'
                         : targetCustomerCode.trim()
                         ? 'Enviar Cobrança Direta ao Cliente'
-                        : 'Iniciar Cobrança por Aproximação'}
+                        : 'Gerar Cobrança por Aproximação'}
                     </button>
                   </form>
                 )}
@@ -714,7 +774,7 @@ export const SmartNfcModal: React.FC = () => {
               <div className="space-y-4">
                 {session && session.mode === 'RECEIVE' ? (
                   session.status === 'COMPLETED' ? (
-                    <div className="p-5 rounded-2xl bg-emerald-500/15 border border-emerald-400/40 text-center space-y-3 animate-kesh-pop">
+                    <div className="p-5 rounded-3xl bg-emerald-500/15 border border-emerald-400/40 text-center space-y-3 animate-kesh-pop">
                       <CheckCircle2 className="w-16 h-16 text-emerald-400 mx-auto" />
                       <h3 className="text-xl font-black text-emerald-300">Valor Recebido!</h3>
                       <p className="text-3xl font-black tabular-nums">
@@ -723,51 +783,42 @@ export const SmartNfcModal: React.FC = () => {
                       </p>
                       {session.sender_name && (
                         <p className="text-sm text-emerald-100">
-                          De: <strong>{session.sender_name}</strong>
+                          Enviado por: <strong>{session.sender_name}</strong>
                         </p>
                       )}
                       <button
                         type="button"
                         onClick={stopSession}
-                        className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
+                        className="w-full min-h-[46px] py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
                       >
                         Concluir
                       </button>
                     </div>
                   ) : (
-                    <div className="text-center space-y-4 py-2">
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-black uppercase">
-                        <Wifi className="w-3.5 h-3.5 animate-pulse" /> A aguardar envio 1:1
-                      </span>
-                      <div className="flex flex-col sm:flex-row items-center justify-center gap-4 bg-slate-950/80 border border-emerald-500/25 rounded-2xl p-4">
-                        <div>
-                          <span className="text-[10px] uppercase font-bold text-slate-400 block">
-                            O Meu Código Tap 4D
-                          </span>
-                          <span className="font-mono text-4xl font-black tracking-[0.25em] text-emerald-400 tabular-nums">
-                            {session.tap_code}
-                          </span>
-                          <p className="text-[11px] text-slate-400 mt-1">
-                            Quem vai enviar digita estes 4 dígitos em Pagar / Tap
-                          </p>
-                        </div>
-                        {tapQrUrl && <KeshQRCode value={tapQrUrl} sizePx={120} />}
-                      </div>
+                    <div className="space-y-4">
+                      {session.tap_code && (
+                        <TapCodeDigitsCard
+                          code={session.tap_code}
+                          label="Código Tap para Receber"
+                          helper="Quem vai enviar digita estes 4 dígitos na aba Aproximar / Tap ou lê o QR ao lado."
+                          qrUrl={tapQrUrl}
+                        />
+                      )}
                       <button
                         type="button"
                         onClick={stopSession}
-                        className="w-full py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/30 text-xs font-black transition"
+                        className="w-full min-h-[46px] py-3 rounded-2xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/30 text-xs font-black transition"
                       >
-                        Parar e Descartar
+                        Encerrar Receção
                       </button>
                     </div>
                   )
                 ) : (
-                  <form onSubmit={handleStartReceiveSubmit} className="space-y-3">
-                    <p className="text-xs text-slate-300">
-                      Gera um código efémero 1:1 para receber um valor escolhido por quem envia (descartado mal feche esta janela).
+                  <form onSubmit={handleStartReceiveSubmit} className="space-y-3.5">
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Gera um código temporário de 4 dígitos para receber um pagamento presencial (descartado assim que fechar esta janela).
                     </p>
-                    <div className="grid grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-300 mb-1">
                           Valor sugerido (MT, opcional)
@@ -778,7 +829,7 @@ export const SmartNfcModal: React.FC = () => {
                           value={receiveExpectedMT}
                           onChange={(e) => setReceiveExpectedMT(e.target.value)}
                           placeholder="Livre"
-                          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-white/15 text-sm font-bold text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl bg-slate-950 border border-white/15 text-sm font-bold text-white tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
                       <div>
@@ -789,17 +840,17 @@ export const SmartNfcModal: React.FC = () => {
                           type="text"
                           value={receiveNote}
                           onChange={(e) => setReceiveNote(e.target.value)}
-                          placeholder="Ex: Chapa / Divisão"
-                          className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-white/15 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                          placeholder="Ex: Transporte / Divisão"
+                          className="w-full min-h-[46px] px-3.5 py-2.5 rounded-2xl bg-slate-950 border border-white/15 text-sm text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
                         />
                       </div>
                     </div>
                     <button
                       type="submit"
                       disabled={loading}
-                      className="w-full py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-sm font-black shadow-lg transition disabled:opacity-50"
+                      className="w-full min-h-[48px] py-3.5 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-black shadow-lg transition disabled:opacity-50"
                     >
-                      {loading ? 'A ativar...' : 'Ativar Receção Agora'}
+                      {loading ? 'A ativar...' : 'Gerar Código para Receber'}
                     </button>
                   </form>
                 )}
@@ -818,7 +869,7 @@ export const SmartNfcModal: React.FC = () => {
       {pendingFreePayPin && matchedOpenReceiver && (
         <PinConfirmModal
           isOpen
-          title="Confirmar Envio NFC"
+          title="Confirmar Envio por Aproximação"
           recipient={matchedOpenReceiver.display_name}
           amountCents={parseMTToCents(freePayAmountMT)}
           purpose={freePayPurpose || 'Pagamento por aproximação Kesh'}

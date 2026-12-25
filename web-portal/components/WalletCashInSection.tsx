@@ -25,6 +25,12 @@ import {
   Plus,
   Trash2,
   QrCode,
+  Eye,
+  EyeOff,
+  Landmark,
+  Copy,
+  Check,
+  Share2,
 } from 'lucide-react';
 
 interface TopupOrder {
@@ -53,8 +59,57 @@ interface WalletTx {
   created_at: string;
 }
 
+type ProviderKey = 'MPESA' | 'EMOLA' | 'MKESH' | 'SIMOREDE';
+
+const DEPOSIT_OPERATORS: Array<{
+  id: ProviderKey;
+  name: string;
+  network: string;
+  prefixHint: string;
+  badgeStyle: string;
+  activeBorder: string;
+  dotColor: string;
+}> = [
+  {
+    id: 'MPESA',
+    name: 'M-Pesa',
+    network: 'Vodacom • 84 / 85',
+    prefixHint: '841234567',
+    badgeStyle: 'bg-rose-50 text-rose-700 border-rose-200',
+    activeBorder: 'border-rose-500 bg-rose-50/60 ring-2 ring-rose-500/20',
+    dotColor: 'bg-rose-600',
+  },
+  {
+    id: 'EMOLA',
+    name: 'e-Mola',
+    network: 'Movitel • 86 / 87',
+    prefixHint: '861234567',
+    badgeStyle: 'bg-amber-50 text-amber-800 border-amber-200',
+    activeBorder: 'border-amber-500 bg-amber-50/60 ring-2 ring-amber-500/20',
+    dotColor: 'bg-amber-500',
+  },
+  {
+    id: 'MKESH',
+    name: 'mKesh',
+    network: 'TMcel • 82 / 83',
+    prefixHint: '821234567',
+    badgeStyle: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    activeBorder: 'border-emerald-600 bg-emerald-50/60 ring-2 ring-emerald-500/20',
+    dotColor: 'bg-emerald-600',
+  },
+  {
+    id: 'SIMOREDE',
+    name: 'SIMOrede',
+    network: 'Conta Móvel / Ponto 24',
+    prefixHint: '841234567',
+    badgeStyle: 'bg-sky-50 text-sky-800 border-sky-200',
+    activeBorder: 'border-sky-600 bg-sky-50/60 ring-2 ring-sky-500/20',
+    dotColor: 'bg-sky-600',
+  },
+];
+
 export const WalletCashInSection: React.FC = () => {
-  const { token, balanceCents, refreshProfile } = useAuth();
+  const { token, balanceCents, hideBalance, toggleHideBalance, refreshProfile } = useAuth();
   const [mode, setMode] = useState<'provider' | 'voucher' | 'merge' | 'convert'>('provider');
 
   // Form convert wallet balance -> KeshPin
@@ -70,7 +125,7 @@ export const WalletCashInSection: React.FC = () => {
   const [copiedConvertedPin, setCopiedConvertedPin] = useState(false);
 
   // Form provider cash-in
-  const [provider, setProvider] = useState<'MPESA' | 'EMOLA' | 'MKESH' | 'SIMOREDE'>('MPESA');
+  const [provider, setProvider] = useState<ProviderKey>('MPESA');
   const [sourcePhone, setSourcePhone] = useState('841234567');
   const [amountMT, setAmountMT] = useState('500');
 
@@ -126,7 +181,7 @@ export const WalletCashInSection: React.FC = () => {
   }, [token]);
 
   useEffect(() => {
-    loadHistory();
+    void loadHistory();
   }, [loadHistory]);
 
   // Pre-fill KeshPin quando o utilizador abre um link ?redeem_pin= do WhatsApp ou escaneia um QR
@@ -143,7 +198,7 @@ export const WalletCashInSection: React.FC = () => {
           setPin(parts ? parts.join('-') : digits);
           setFeedback({
             type: 'success',
-            text: 'KeshPin carregado automaticamente do link/QR! Clique em "Depositar na Minha Carteira" para creditar os fundos.',
+            text: 'KeshPin carregado automaticamente! Toque em "Depositar na Minha Carteira" para creditar os fundos.',
           });
         }
       }
@@ -157,7 +212,7 @@ export const WalletCashInSection: React.FC = () => {
     setFeedback(null);
     const amountCents = Math.round(Number(amountMT) * 100);
     if (!amountCents || amountCents < 1000) {
-      setFeedback({ type: 'error', text: 'O valor mínimo para depósito é 10.00 MT.' });
+      setFeedback({ type: 'error', text: 'O valor mínimo para depósito é 10,00 MT.' });
       return;
     }
 
@@ -182,7 +237,7 @@ export const WalletCashInSection: React.FC = () => {
 
       setFeedback({
         type: 'success',
-        text: `Pedido criado (${data.payment_reference})! Líquido após taxas: ${formatMT(data.net_credited_cents)} MT. Confirme abaixo para concluir no ambiente dev.`,
+        text: `Pedido criado (${data.payment_reference})! Valor líquido: ${formatMT(data.net_credited_cents)} MT. Confirme abaixo no histórico de pedidos para creditar o saldo.`,
       });
       await loadHistory();
     } catch (err: unknown) {
@@ -210,7 +265,7 @@ export const WalletCashInSection: React.FC = () => {
 
       setFeedback({
         type: 'success',
-        text: `Depósito confirmado! Novo saldo na carteira: ${formatMT(data.new_balance_cents)} MT.`,
+        text: `Depósito confirmado com sucesso! Novo saldo: ${formatMT(data.new_balance_cents)} MT.`,
       });
       await Promise.all([refreshProfile(), loadHistory()]);
     } catch (err: unknown) {
@@ -289,7 +344,7 @@ export const WalletCashInSection: React.FC = () => {
       .filter((p) => p.length > 0);
 
     if (cleanPins.length < 2 || cleanPins.length > 5) {
-      setFeedback({ type: 'error', text: 'Introduza entre 2 e 5 KeshPins para combinar.' });
+      setFeedback({ type: 'error', text: 'Introduza entre 2 e 5 KeshPins para juntar.' });
       return;
     }
 
@@ -303,7 +358,7 @@ export const WalletCashInSection: React.FC = () => {
     }
 
     if (new Set(cleanPins).size !== cleanPins.length) {
-      setFeedback({ type: 'error', text: 'Existem KeshPins duplicados na lista. Cada PIN deve ser único.' });
+      setFeedback({ type: 'error', text: 'Existem KeshPins repetidos na lista. Cada PIN deve ser único.' });
       return;
     }
 
@@ -324,7 +379,7 @@ export const WalletCashInSection: React.FC = () => {
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Falha ao combinar KeshPins.');
+      if (!res.ok) throw new Error(data.error || 'Falha ao juntar KeshPins.');
 
       const totalCents: number =
         data.total_amount_cents ?? data.merged_amount_cents ?? data.amount_cents ?? 0;
@@ -347,13 +402,13 @@ export const WalletCashInSection: React.FC = () => {
         type: 'success',
         text:
           mergeTarget === 'WALLET'
-            ? `${cleanPins.length} KeshPins combinados com sucesso! Total creditado: ${formatMT(totalCents)} MT.${newBalanceCents !== undefined ? ` Novo saldo: ${formatMT(newBalanceCents)} MT.` : ''}`
-            : `${cleanPins.length} KeshPins combinados num único KeshPin de ${formatMT(totalCents)} MT${newSerial ? ` (${newSerial})` : ''}!`,
+            ? `${cleanPins.length} KeshPins consolidados com sucesso! Total creditado: ${formatMT(totalCents)} MT.${newBalanceCents !== undefined ? ` Novo saldo: ${formatMT(newBalanceCents)} MT.` : ''}`
+            : `${cleanPins.length} KeshPins consolidados num único KeshPin de ${formatMT(totalCents)} MT${newSerial ? ` (${newSerial})` : ''}!`,
       });
       setMergePins(['', '']);
       await Promise.all([refreshProfile(), loadHistory()]);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Erro ao combinar KeshPins.';
+      const msg = err instanceof Error ? err.message : 'Erro ao juntar KeshPins.';
       setFeedback({ type: 'error', text: msg });
     } finally {
       setSubmitting(false);
@@ -421,82 +476,115 @@ export const WalletCashInSection: React.FC = () => {
       case 'PENDING':
         return <span className="badge badge-pending">Pendente</span>;
       case 'EXPIRED':
+        return <span className="badge badge-error">Expirado</span>;
       case 'FAILED':
-        return <span className="badge badge-error">{status}</span>;
+        return <span className="badge badge-error">Falhou</span>;
       default:
         return <span className="badge bg-slate-100 text-slate-700">{status}</span>;
     }
   };
 
+  const selectedOperator =
+    DEPOSIT_OPERATORS.find((op) => op.id === provider) || DEPOSIT_OPERATORS[0];
+
   return (
     <div className="space-y-6">
-      {/* Top Balance Summary */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center">
-            <ArrowDownCircle className="w-6 h-6 text-emerald-600" />
+      {/* Refined FinTech Top Summary Card */}
+      <section className="kesh-card-gradient rounded-3xl p-5 sm:p-6 text-white shadow-lg ring-1 ring-amber-400/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4 relative overflow-hidden">
+        <div className="absolute -right-12 -top-12 w-48 h-48 rounded-full bg-amber-400/15 pointer-events-none blur-3xl" />
+
+        <div className="relative z-10 flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur border border-white/20 flex items-center justify-center shrink-0">
+            <ArrowDownCircle className="w-6 h-6 text-amber-300" />
           </div>
           <div>
-            <h2 className="text-lg font-extrabold text-slate-900">Depósito na Conta (Cash-In / Top-Up)</h2>
-            <p className="text-xs text-slate-500">
-              Carregue a sua carteira Kesh com proteção de idempotência e registo em partidas dobradas.
+            <h2 className="text-lg sm:text-xl font-extrabold tracking-tight">
+              Depositar &amp; Gerir KeshPins
+            </h2>
+            <p className="text-xs text-emerald-100/85">
+              Carregue via Mobile Money, resgate talões, emita novos KeshPins ou junte vários num só saldo.
             </p>
           </div>
         </div>
-        <div className="text-right">
-          <span className="text-[10px] font-bold uppercase text-slate-400 block">Saldo Disponível</span>
-          <span className="text-2xl font-black text-emerald-600">{formatMT(balanceCents)} MT</span>
-        </div>
-      </div>
 
-      {/* Deposit Forms */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-        <div className="flex flex-wrap border-b border-slate-100 bg-slate-50/70">
+        <div className="relative z-10 flex items-center justify-between sm:justify-end gap-3 bg-black/20 rounded-2xl px-4 py-2.5 border border-white/10 shrink-0">
+          <div className="text-left sm:text-right">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200 block">
+              Saldo Disponível
+            </span>
+            <span className="text-xl sm:text-2xl font-black text-white tabular-nums">
+              {hideBalance ? (
+                '••••••'
+              ) : (
+                <>
+                  {formatMT(balanceCents)} <span className="text-amber-300 text-sm">MT</span>
+                </>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={toggleHideBalance}
+            aria-label={hideBalance ? 'Mostrar saldo' : 'Ocultar saldo'}
+            title={hideBalance ? 'Mostrar saldo' : 'Ocultar saldo'}
+            className="min-h-[38px] min-w-[38px] rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center text-emerald-100 hover:text-white transition"
+          >
+            {hideBalance ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+          </button>
+        </div>
+      </section>
+
+      {/* Main Action Card with 4 Clean Segmented Tabs */}
+      <div className="kesh-surface rounded-3xl overflow-hidden">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-1.5 p-2 bg-slate-100/80 border-b border-slate-200/70">
           <button
             type="button"
             onClick={() => {
               setMode('provider');
               setFeedback(null);
             }}
-            className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
+            className={`min-h-[44px] px-3 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition ${
               mode === 'provider'
-                ? 'bg-white text-purple-700 border-b-2 border-purple-600'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-white text-emerald-800 shadow-sm ring-1 ring-slate-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
             }`}
           >
-            <Smartphone className="w-4 h-4" />
-            <span>M-Pesa / e-Mola</span>
+            <Smartphone className={`w-4 h-4 shrink-0 ${mode === 'provider' ? 'text-emerald-600' : 'text-slate-400'}`} />
+            <span className="truncate">1. Mobile Money</span>
           </button>
+
           <button
             type="button"
             onClick={() => {
               setMode('voucher');
               setFeedback(null);
             }}
-            className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
+            className={`min-h-[44px] px-3 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition ${
               mode === 'voucher'
-                ? 'bg-white text-emerald-700 border-b-2 border-emerald-600'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-white text-emerald-800 shadow-sm ring-1 ring-slate-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
             }`}
           >
-            <Ticket className="w-4 h-4" />
-            <span>Depositar KeshPin</span>
+            <Ticket className={`w-4 h-4 shrink-0 ${mode === 'voucher' ? 'text-emerald-600' : 'text-slate-400'}`} />
+            <span className="truncate">2. Depositar KeshPin</span>
           </button>
+
           <button
             type="button"
             onClick={() => {
               setMode('convert');
               setFeedback(null);
             }}
-            className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
+            className={`min-h-[44px] px-3 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition ${
               mode === 'convert'
-                ? 'bg-white text-amber-700 border-b-2 border-amber-500'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-white text-amber-800 shadow-sm ring-1 ring-slate-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
             }`}
           >
-            <ArrowUpRight className="w-4 h-4" />
-            <span>Gerar KeshPin</span>
+            <ArrowUpRight className={`w-4 h-4 shrink-0 ${mode === 'convert' ? 'text-amber-600' : 'text-slate-400'}`} />
+            <span className="truncate">3. Gerar KeshPin</span>
           </button>
+
           <button
             type="button"
             onClick={() => {
@@ -504,24 +592,24 @@ export const WalletCashInSection: React.FC = () => {
               setFeedback(null);
               setMergeResult(null);
             }}
-            className={`flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 text-xs sm:text-sm font-bold transition ${
+            className={`min-h-[44px] px-3 py-2.5 rounded-2xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition ${
               mode === 'merge'
-                ? 'bg-white text-indigo-700 border-b-2 border-indigo-600'
-                : 'text-slate-500 hover:text-slate-800'
+                ? 'bg-white text-indigo-800 shadow-sm ring-1 ring-slate-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
             }`}
           >
-            <Layers className="w-4 h-4" />
-            <span>Combinar (Merge) Vários KeshPins</span>
+            <Layers className={`w-4 h-4 shrink-0 ${mode === 'merge' ? 'text-indigo-600' : 'text-slate-400'}`} />
+            <span className="truncate">4. Juntar PINs</span>
           </button>
         </div>
 
-        <div className="p-6">
+        <div className="p-5 sm:p-6">
           {feedback && (
             <div
-              className={`mb-4 p-3.5 rounded-xl border text-xs font-semibold flex items-start gap-2.5 ${
+              className={`mb-5 p-3.5 rounded-2xl border text-xs sm:text-sm font-semibold flex items-start gap-2.5 animate-fade-in ${
                 feedback.type === 'success'
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-rose-50 border-rose-200 text-rose-800'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-rose-50 border-rose-200 text-rose-900'
               }`}
             >
               {feedback.type === 'success' ? (
@@ -533,72 +621,119 @@ export const WalletCashInSection: React.FC = () => {
             </div>
           )}
 
-          {mode === 'provider' ? (
-            <form onSubmit={handleInitiateProviderTopup} className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* ==================== MODE 1: MOBILE MONEY / SIMOREDE ==================== */}
+          {mode === 'provider' && (
+            <form onSubmit={handleInitiateProviderTopup} className="space-y-5">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">Canal de Pagamento</label>
-                <select
-                  value={provider}
-                  onChange={(e) => setProvider(e.target.value as 'MPESA' | 'EMOLA' | 'MKESH' | 'SIMOREDE')}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-purple-500"
-                >
-                  <option value="MPESA">M-Pesa (Vodacom)</option>
-                  <option value="EMOLA">e-Mola (Movitel)</option>
-                  <option value="MKESH">mKesh (TMcel)</option>
-                  <option value="SIMOREDE">Conta Móvel / SIMOrede</option>
-                </select>
+                <label className="block text-xs font-extrabold text-slate-700 mb-2">
+                  Escolha a Operadora ou Rede Bancária
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {DEPOSIT_OPERATORS.map((op) => {
+                    const active = provider === op.id;
+                    return (
+                      <button
+                        key={op.id}
+                        type="button"
+                        onClick={() => setProvider(op.id)}
+                        className={`p-3.5 rounded-2xl border text-left transition min-h-[72px] flex flex-col justify-between ${
+                          active
+                            ? op.activeBorder
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-black text-slate-900">{op.name}</span>
+                          <span className={`w-2.5 h-2.5 rounded-full ${op.dotColor}`} />
+                        </div>
+                        <span className="text-[11px] font-semibold text-slate-500 mt-1 flex items-center gap-1">
+                          {op.id === 'SIMOREDE' && <Landmark className="w-3 h-3 shrink-0" />}
+                          <span>{op.network}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">Telefone de Origem</label>
-                <input
-                  type="text"
-                  value={sourcePhone}
-                  onChange={(e) => setSourcePhone(e.target.value)}
-                  placeholder="841234567"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  required
-                />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                    Telemóvel de Origem ({selectedOperator.name})
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    value={sourcePhone}
+                    onChange={(e) => setSourcePhone(e.target.value)}
+                    placeholder={selectedOperator.prefixHint}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl border border-slate-300 text-sm font-mono font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-bold text-slate-700">
+                      Montante a Depositar (MT)
+                    </label>
+                    <div className="flex gap-1">
+                      {[100, 500, 1000, 2500].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setAmountMT(String(preset))}
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold tabular-nums border transition ${
+                            amountMT === String(preset)
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-emerald-50'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <input
+                    type="number"
+                    min="10"
+                    step="1"
+                    value={amountMT}
+                    onChange={(e) => setAmountMT(e.target.value)}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl border border-slate-300 text-base font-black tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    required
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">Montante (MT)</label>
-                <input
-                  type="number"
-                  min="10"
-                  step="1"
-                  value={amountMT}
-                  onChange={(e) => setAmountMT(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  required
-                />
-              </div>
-
-              <div className="md:col-span-3 flex items-center justify-between pt-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
                 <span className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                  Protegido por X-Idempotency-Key e cálculo de taxas em centavos inteiros.
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  Confirmação instantânea e crédito direto na sua carteira Kesh (1 Kesh = 1 MT).
                 </span>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-6 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold shadow-md transition"
+                  className="min-h-[46px] px-6 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-black shadow-md shadow-emerald-600/20 transition"
                 >
-                  {submitting ? 'A iniciar...' : 'Iniciar Depósito'}
+                  {submitting ? 'A iniciar...' : `Depositar via ${selectedOperator.name}`}
                 </button>
               </div>
             </form>
-          ) : mode === 'voucher' ? (
-            <form onSubmit={handleVoucherTopup} className="space-y-4 max-w-lg">
+          )}
+
+          {/* ==================== MODE 2: DEPOSITAR KESHPIN ==================== */}
+          {mode === 'voucher' && (
+            <form onSubmit={handleVoucherTopup} className="space-y-4 max-w-xl">
               <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-bold text-slate-700">
-                    KeshPin de 16 Dígitos
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-extrabold text-slate-700">
+                    Código KeshPin de 16 Dígitos
                   </label>
                   <button
                     type="button"
                     onClick={() => setQrOpen(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-extrabold transition"
                   >
                     <QrCode className="w-3.5 h-3.5" />
                     <span>Ler QR do Talão / Presente</span>
@@ -606,195 +741,102 @@ export const WalletCashInSection: React.FC = () => {
                 </div>
                 <input
                   type="text"
+                  inputMode="numeric"
                   value={pin}
                   onChange={(e) => setPin(formatPinInput(e.target.value))}
                   placeholder="XXXX-XXXX-XXXX-XXXX"
-                  className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="w-full min-h-[50px] px-4 py-3 rounded-2xl border border-slate-300 text-base sm:text-lg font-mono font-bold tracking-widest tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   required
                 />
+                <p className="text-[11px] text-slate-500 mt-1.5">
+                  Introduza os 16 dígitos do seu talão ou Voucher Presente para creditar o valor total na carteira.
+                </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2.5">
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold shadow-md transition"
+                  className="min-h-[46px] px-6 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-black shadow-md shadow-emerald-600/20 transition"
                 >
-                  {submitting ? 'A validar...' : 'Depositar na Minha Carteira'}
+                  {submitting ? 'A validar PIN...' : 'Depositar na Minha Carteira'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setQrOpen(true)}
-                  className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 transition"
+                  className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 transition"
                 >
                   <QrCode className="w-4 h-4 text-amber-300" />
-                  <span>Escanear QR</span>
-                </button>
-              </div>
-            </form>
-          ) : (
-            <form onSubmit={handleMergeVouchers} className="space-y-5 max-w-2xl">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-extrabold text-slate-800">
-                    Combinar de 2 a 5 KeshPins num único saldo
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    Agrupe múltiplos vouchers de 16 dígitos numa única operação atómica protegida por X-Idempotency-Key.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleAddMergePin}
-                  disabled={mergePins.length >= 5}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-40 text-xs font-bold transition self-start sm:self-auto"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Adicionar PIN ({mergePins.length}/5)</span>
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                {mergePins.map((p, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
-                    <span className="w-6 text-xs font-bold text-slate-400 text-right">{idx + 1}.</span>
-                    <input
-                      type="text"
-                      value={p}
-                      onChange={(e) => handleMergePinChange(idx, e.target.value)}
-                      placeholder="XXXX-XXXX-XXXX-XXXX"
-                      className="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      required
-                    />
-                    {mergePins.length > 2 && (
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveMergePin(idx)}
-                        className="p-2.5 rounded-xl border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition"
-                        title="Remover PIN"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setMergeTarget('WALLET')}
-                  className={`p-3.5 rounded-xl border text-left transition ${
-                    mergeTarget === 'WALLET'
-                      ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500'
-                      : 'border-slate-200 bg-white hover:bg-slate-50'
-                  }`}
-                >
-                  <p className="text-xs font-extrabold text-slate-800">Creditar na Carteira Kesh</p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Soma todos os vouchers e deposita o total em MT na sua conta.
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMergeTarget('VOUCHER')}
-                  className={`p-3.5 rounded-xl border text-left transition ${
-                    mergeTarget === 'VOUCHER'
-                      ? 'border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500'
-                      : 'border-slate-200 bg-white hover:bg-slate-50'
-                  }`}
-                >
-                  <p className="text-xs font-extrabold text-slate-800">Gerar 1 KeshPin Consolidado</p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Emite um novo KeshPin único de 16 dígitos com o valor total combinado.
-                  </p>
-                </button>
-              </div>
-
-              {mergeResult && (
-                <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/60 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-indigo-900">
-                      Resultado da Combinação ({mergeResult.count} vouchers)
-                    </span>
-                    <span className="text-sm font-black text-indigo-700">
-                      {formatMT(mergeResult.totalCents)} MT
-                    </span>
-                  </div>
-                  {mergeResult.newPin && (
-                    <p className="text-xs font-mono font-bold text-slate-800">
-                      Novo KeshPin: {mergeResult.newPin}
-                    </p>
-                  )}
-                  {mergeResult.newSerial && (
-                    <p className="text-[11px] font-mono text-slate-500">
-                      Série: {mergeResult.newSerial}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between pt-2">
-                <span className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                  Operação em centavos inteiros (MT) com X-Idempotency-Key.
-                </span>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="px-6 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold shadow-md transition"
-                >
-                  {submitting
-                    ? 'A combinar...'
-                    : mergeTarget === 'WALLET'
-                    ? 'Combinar'
-                    : 'Gerar PIN'}
+                  <span>Ler QR</span>
                 </button>
               </div>
             </form>
           )}
 
+          {/* ==================== MODE 3: GERAR KESHPIN ==================== */}
           {mode === 'convert' && (
-            <form onSubmit={handleConvertToPin} className="space-y-4">
-              <div className="space-y-2">
-                <label className="text-xs font-bold text-slate-600 block">
-                  Montante a converter em KeshPin (MT)
-                </label>
+            <form onSubmit={handleConvertToPin} className="space-y-5 max-w-2xl">
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Converter Saldo da Carteira num KeshPin de 16 Dígitos
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Ideal para enviar dinheiro por SMS/WhatsApp, levantar num agente ou pagar sem expor a sua conta.
+                    </p>
+                  </div>
+                </div>
+
                 <div className="flex flex-wrap gap-2">
-                  {[50, 100, 250, 500, 1000].map((val) => (
+                  {[50, 100, 250, 500, 1000, 2500].map((val) => (
                     <button
                       key={val}
                       type="button"
                       onClick={() => setConvertAmountMT(String(val))}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition ${
+                      className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-extrabold tabular-nums border transition ${
                         convertAmountMT === String(val)
-                          ? 'bg-amber-500 text-slate-950 border-amber-500'
-                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                          ? 'bg-amber-500 text-slate-950 border-amber-500 shadow-sm'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-amber-50/70'
                       }`}
                     >
                       {val} MT
                     </button>
                   ))}
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <input
-                    type="number"
-                    min="1"
-                    step="0.01"
-                    value={convertAmountMT}
-                    onChange={(e) => setConvertAmountMT(e.target.value)}
-                    placeholder="Outro valor em MT"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold text-slate-900 focus:outline-none focus:border-amber-500"
-                    required
-                  />
-                  <input
-                    type="text"
-                    value={convertRecipientPhone}
-                    onChange={(e) => setConvertRecipientPhone(e.target.value)}
-                    placeholder="Telemóvel destinatário (opcional, 9 dígitos)"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 focus:outline-none focus:border-amber-500"
-                  />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Valor do KeshPin (MT)
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="0.01"
+                      value={convertAmountMT}
+                      onChange={(e) => setConvertAmountMT(e.target.value)}
+                      placeholder="Ex: 100"
+                      className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl border border-slate-300 text-base font-black text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                      Telemóvel do Destinatário (opcional)
+                    </label>
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      value={convertRecipientPhone}
+                      onChange={(e) => setConvertRecipientPhone(e.target.value)}
+                      placeholder="Ex: 841234567"
+                      className="w-full min-h-[46px] px-4 py-2.5 rounded-2xl border border-slate-300 text-sm font-mono text-slate-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
                 </div>
-                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200/80 cursor-pointer select-none">
+
+                <label className="flex items-center gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 cursor-pointer select-none">
                   <input
                     type="checkbox"
                     checked={convertIsPrivate}
@@ -804,14 +846,14 @@ export const WalletCashInSection: React.FC = () => {
                   <div className="text-xs">
                     <span className="font-bold text-slate-900">KeshPin Privado (Emissor Oculto)</span>
                     <p className="text-[11px] text-slate-500">
-                      Não expõe quem gerou o voucher ao público.
+                      Quem resgatar o código recebe o valor normalmente sem visualizar quem gerou o voucher.
                     </p>
                   </div>
                 </label>
               </div>
 
               {convertedPin && (
-                <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-300 flex flex-col sm:flex-row items-center gap-4">
+                <div className="p-5 rounded-3xl bg-emerald-50/90 border-2 border-emerald-300 flex flex-col sm:flex-row items-center gap-5 animate-kesh-pop">
                   <div className="shrink-0">
                     <KeshQRCode
                       value={`${
@@ -821,19 +863,19 @@ export const WalletCashInSection: React.FC = () => {
                       }/?redeem_pin=${encodeURIComponent(
                         convertedPin.pin.replace(/\D/g, '')
                       )}`}
-                      size={108}
+                      size={112}
                     />
                   </div>
-                  <div className="flex-1 space-y-2 text-center sm:text-left">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="text-[11px] font-extrabold uppercase text-emerald-800">
-                        KeshPin Gerado ({formatMT(convertedPin.amount_cents)} MT)
+                  <div className="flex-1 space-y-2 text-center sm:text-left min-w-0">
+                    <div className="flex items-center justify-center sm:justify-between gap-2 flex-wrap">
+                      <span className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-800">
+                        KeshPin Emitido • {formatMT(convertedPin.amount_cents)} MT
                       </span>
-                      <span className="text-[11px] font-mono text-emerald-700">
+                      <span className="text-[11px] font-mono font-bold text-emerald-700">
                         {convertedPin.serial_number}
                       </span>
                     </div>
-                    <p className="text-xl sm:text-2xl font-mono font-black text-slate-950 tracking-widest">
+                    <p className="text-lg sm:text-2xl font-mono font-black text-slate-950 tracking-widest tabular-nums break-all">
                       {convertedPin.pin}
                     </p>
                     <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
@@ -844,9 +886,10 @@ export const WalletCashInSection: React.FC = () => {
                           setCopiedConvertedPin(true);
                           setTimeout(() => setCopiedConvertedPin(false), 1800);
                         }}
-                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition"
                       >
-                        {copiedConvertedPin ? 'Copiado ✓' : 'Copiar PIN'}
+                        {copiedConvertedPin ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedConvertedPin ? 'Copiado' : 'Copiar PIN'}</span>
                       </button>
                       <a
                         href={`https://wa.me/?text=${encodeURIComponent(
@@ -862,26 +905,154 @@ export const WalletCashInSection: React.FC = () => {
                         )}`}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition"
+                        className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-extrabold inline-flex items-center gap-1.5 transition"
                       >
-                        Enviar PIN + Link no WhatsApp
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>Enviar no WhatsApp</span>
                       </a>
                     </div>
                   </div>
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
                 <span className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                  Debita da carteira e emite KeshPin de 16 dígitos (Luhn).
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  Debita do saldo disponível e gera um código oficial de 16 dígitos.
                 </span>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs sm:text-sm font-black shadow-md transition"
+                  className="min-h-[46px] px-6 py-2.5 rounded-2xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs sm:text-sm font-black shadow-md transition"
                 >
-                  {submitting ? 'A gerar...' : 'Gerar KeshPin'}
+                  {submitting ? 'A gerar KeshPin...' : 'Gerar KeshPin Agora'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* ==================== MODE 4: JUNTAR VÁRIOS KESHPINS (MERGE) ==================== */}
+          {mode === 'merge' && (
+            <form onSubmit={handleMergeVouchers} className="space-y-5 max-w-2xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    Juntar de 2 a 5 KeshPins num único saldo
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Some vários códigos pequenos de troco e deposite na carteira ou gere um único KeshPin maior.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleAddMergePin}
+                  disabled={mergePins.length >= 5}
+                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-40 text-xs font-extrabold transition self-start sm:self-auto"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Adicionar PIN ({mergePins.length}/5)</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {mergePins.map((p, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <span className="w-6 text-xs font-extrabold text-slate-400 text-right tabular-nums">
+                      {idx + 1}.
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={p}
+                      onChange={(e) => handleMergePinChange(idx, e.target.value)}
+                      placeholder="XXXX-XXXX-XXXX-XXXX"
+                      className="flex-1 min-h-[46px] px-4 py-2.5 rounded-2xl border border-slate-300 text-sm font-mono font-bold tracking-widest tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      required
+                    />
+                    {mergePins.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveMergePin(idx)}
+                        className="min-h-[46px] min-w-[46px] rounded-2xl border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 flex items-center justify-center transition"
+                        title="Remover PIN"
+                        aria-label={`Remover PIN ${idx + 1}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMergeTarget('WALLET')}
+                  className={`p-4 rounded-2xl border text-left transition ${
+                    mergeTarget === 'WALLET'
+                      ? 'border-indigo-500 bg-indigo-50/70 ring-2 ring-indigo-500/20'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <p className="text-xs font-extrabold text-slate-900">Depositar na Carteira Kesh</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Soma todos os PINs e credita o valor total diretamente na sua conta.
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMergeTarget('VOUCHER')}
+                  className={`p-4 rounded-2xl border text-left transition ${
+                    mergeTarget === 'VOUCHER'
+                      ? 'border-indigo-500 bg-indigo-50/70 ring-2 ring-indigo-500/20'
+                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                  }`}
+                >
+                  <p className="text-xs font-extrabold text-slate-900">Emitir 1 KeshPin Único</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Substitui os códigos antigos por um novo KeshPin de 16 dígitos com a soma total.
+                  </p>
+                </button>
+              </div>
+
+              {mergeResult && (
+                <div className="p-4 rounded-2xl border border-indigo-200 bg-indigo-50/60 space-y-1.5 animate-kesh-pop">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-indigo-900">
+                      PINs Consolidados ({mergeResult.count} vouchers)
+                    </span>
+                    <span className="text-sm font-black text-indigo-700 tabular-nums">
+                      {formatMT(mergeResult.totalCents)} MT
+                    </span>
+                  </div>
+                  {mergeResult.newPin && (
+                    <p className="text-xs font-mono font-bold text-slate-900">
+                      Novo KeshPin: {mergeResult.newPin}
+                    </p>
+                  )}
+                  {mergeResult.newSerial && (
+                    <p className="text-[11px] font-mono text-slate-500">
+                      Série: {mergeResult.newSerial}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                <span className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                  Operação segura sem perda de centavos.
+                </span>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="min-h-[46px] px-6 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs sm:text-sm font-black shadow-md transition"
+                >
+                  {submitting
+                    ? 'A juntar PINs...'
+                    : mergeTarget === 'WALLET'
+                    ? 'Juntar e Depositar'
+                    : 'Juntar num Novo PIN'}
                 </button>
               </div>
             </form>
@@ -889,52 +1060,62 @@ export const WalletCashInSection: React.FC = () => {
         </div>
       </div>
 
-      {/* History Tables */}
+      {/* Polished History Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Topup Orders */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
+        <div className="kesh-surface rounded-3xl p-5">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-extrabold text-slate-800 flex items-center gap-2">
-              <Clock className="w-4 h-4 text-purple-600" />
-              Histórico de Depósitos (Cash-In)
+            <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+              <Clock className="w-4 h-4 text-emerald-600" />
+              Pedidos de Depósito
             </h3>
             <button
-              onClick={loadHistory}
-              className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 transition"
-              title="Atualizar"
+              type="button"
+              onClick={() => void loadHistory()}
+              className="p-2 rounded-xl hover:bg-slate-100 text-slate-500 transition"
+              title="Atualizar histórico"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingHistory ? 'animate-spin' : ''}`} />
             </button>
           </div>
 
           {topups.length === 0 ? (
-            <p className="text-xs text-slate-400 py-8 text-center">Nenhum pedido de depósito registado ainda.</p>
+            <div className="rounded-2xl bg-slate-50 border border-dashed border-slate-200 py-8 px-4 text-center">
+              <p className="text-xs font-semibold text-slate-400">
+                Ainda não existem pedidos de depósito Mobile Money registados.
+              </p>
+            </div>
           ) : (
             <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
               {topups.map((order) => (
                 <div
                   key={order.id}
-                  className="p-3 rounded-xl border border-slate-100 bg-slate-50/60 flex items-center justify-between gap-3"
+                  className="p-3.5 rounded-2xl border border-slate-200/70 bg-slate-50/70 flex items-center justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-slate-800">{order.provider}</span>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-extrabold text-slate-900">{order.provider}</span>
                       {getStatusBadge(order.status)}
                     </div>
-                    <p className="text-[11px] font-mono text-slate-500 truncate">{order.payment_reference}</p>
-                    <p className="text-[10px] text-slate-400">
+                    <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                      {order.payment_reference}
+                    </p>
+                    <p className="text-[10px] text-slate-400 tabular-nums mt-0.5">
                       Taxa: {formatMT(order.fee_cents)} MT • Líquido: {formatMT(order.net_credited_cents)} MT
                     </p>
                   </div>
                   <div className="text-right flex-shrink-0">
-                    <p className="text-xs font-black text-slate-800">{formatMT(order.amount_cents)} MT</p>
+                    <p className="text-xs sm:text-sm font-black text-slate-900 tabular-nums">
+                      {hideBalance ? '•••• MT' : `${formatMT(order.amount_cents)} MT`}
+                    </p>
                     {order.status === 'PENDING' && (
                       <button
+                        type="button"
                         onClick={() => handleConfirmTopup(order.id)}
                         disabled={confirmingId === order.id}
-                        className="mt-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition disabled:opacity-50"
+                        className="mt-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold transition disabled:opacity-50"
                       >
-                        {confirmingId === order.id ? 'Confirmando...' : 'Confirmar (Dev)'}
+                        {confirmingId === order.id ? 'A confirmar...' : 'Confirmar'}
                       </button>
                     )}
                   </div>
@@ -944,18 +1125,24 @@ export const WalletCashInSection: React.FC = () => {
           )}
         </div>
 
-        {/* Ledger Statement */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
+        {/* Recent Wallet Movements */}
+        <div className="kesh-surface rounded-3xl p-5">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="text-sm font-extrabold text-slate-800 flex items-center gap-2">
+            <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
               <History className="w-4 h-4 text-emerald-600" />
-              Extrato da Carteira (Livro-Razão)
+              Movimentos Recentes
             </h3>
-            <span className="text-[10px] font-bold text-slate-400 uppercase">{transactions.length} movimentos</span>
+            <span className="text-[10px] font-extrabold text-slate-400 uppercase tabular-nums">
+              {transactions.length} registos
+            </span>
           </div>
 
           {transactions.length === 0 ? (
-            <p className="text-xs text-slate-400 py-8 text-center">Nenhum movimento encontrado nesta carteira.</p>
+            <div className="rounded-2xl bg-slate-50 border border-dashed border-slate-200 py-8 px-4 text-center">
+              <p className="text-xs font-semibold text-slate-400">
+                Nenhum movimento encontrado nesta carteira.
+              </p>
+            </div>
           ) : (
             <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
               {transactions.map((tx) => {
@@ -963,12 +1150,14 @@ export const WalletCashInSection: React.FC = () => {
                 return (
                   <div
                     key={tx.id}
-                    className="p-3 rounded-xl border border-slate-100 bg-slate-50/60 flex items-center justify-between gap-3"
+                    className="p-3.5 rounded-2xl border border-slate-200/70 bg-slate-50/70 flex items-center justify-between gap-3"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-3 min-w-0">
                       <div
-                        className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${
-                          isCredit ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center flex-shrink-0 ${
+                          isCredit
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-slate-200/80 text-slate-700'
                         }`}
                       >
                         {isCredit ? (
@@ -978,19 +1167,28 @@ export const WalletCashInSection: React.FC = () => {
                         )}
                       </div>
                       <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-800 truncate">{tx.purpose || tx.tx_type}</p>
+                        <p className="text-xs font-extrabold text-slate-900 truncate">
+                          {tx.purpose || 'Movimento de Carteira'}
+                        </p>
                         <p className="text-[10px] text-slate-500 truncate">
-                          {tx.tx_type} • {tx.counterparty || tx.external_provider}
+                          {tx.counterparty || tx.external_provider || 'KeshVoucher'}
                         </p>
                       </div>
                     </div>
                     <div className="text-right flex-shrink-0">
-                      <p className={`text-xs font-black ${isCredit ? 'text-emerald-600' : 'text-rose-600'}`}>
-                        {isCredit ? '+' : '-'}
-                        {formatMT(tx.amount_cents)} MT
+                      <p
+                        className={`text-xs sm:text-sm font-black tabular-nums ${
+                          isCredit ? 'text-emerald-700' : 'text-slate-900'
+                        }`}
+                      >
+                        {hideBalance
+                          ? '•••• MT'
+                          : `${isCredit ? '+' : '-'}${formatMT(tx.amount_cents)} MT`}
                       </p>
-                      {tx.fee_cents > 0 && (
-                        <p className="text-[10px] text-slate-400">Taxa: {formatMT(tx.fee_cents)} MT</p>
+                      {tx.fee_cents > 0 && !hideBalance && (
+                        <p className="text-[10px] text-slate-400 tabular-nums">
+                          Taxa: {formatMT(tx.fee_cents)} MT
+                        </p>
                       )}
                     </div>
                   </div>
@@ -1001,24 +1199,25 @@ export const WalletCashInSection: React.FC = () => {
         </div>
       </div>
 
-      {/* Leitor de QR Code para KeshPin (Talão POS / Gift Voucher) */}
+      {/* Leitor de QR Code para KeshPin (Talão POS / Voucher Presente) */}
       <KeshQRScannerModal
         isOpen={qrOpen}
         onClose={() => setQrOpen(false)}
         title="Ler QR do KeshPin / Presente"
-        subtitle="Aponte a câmara ao QR do talão do Agente ou Gift Voucher, ou carregue uma captura de ecrã."
+        subtitle="Aponte a câmara ao QR do talão ou Voucher Presente, ou carregue uma imagem."
         onDetected={(intent: ParsedKeshQrIntent) => {
+          setQrOpen(false);
           if (intent.kind === 'REDEEM_PIN') {
             setMode('voucher');
             setPin(formatPinInput(intent.pin));
             setFeedback({
               type: 'success',
-              text: 'QR lido com sucesso! Confirme clicando em "Depositar na Minha Carteira".',
+              text: 'QR lido com sucesso! Toque em "Depositar na Minha Carteira" para concluir.',
             });
           } else {
             setFeedback({
               type: 'error',
-              text: 'Este QR não corresponde a um KeshPin de depósito. Use "Pagar / Transferir" para QRs de pagamento.',
+              text: 'Este QR não corresponde a um KeshPin de depósito. Use "Enviar & Receber" para QRs de pagamento.',
             });
           }
         }}

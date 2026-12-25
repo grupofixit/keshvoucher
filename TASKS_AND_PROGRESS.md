@@ -832,3 +832,20 @@
   - `Receber (QR)` separado completamente do NFC (zero sessões NFC criadas em segundo plano ao abrir o QR dinâmico 120s).
   - `SmartNfcModal` montado globalmente com 3 modos claros (`Pagar / Tap`, `Cobrar`, `Receber`) e cancelamento instantâneo `keepalive: true` (`< 50ms`) ao fechar modal/cartão horizontal, pressionar `Escape`, trocar de aba ou desmontar.
 - **Verificações**: `tsc --noEmit` (`0`), `go test ./...` + `go build -o kesh_server.exe ./cmd/server/...` (`0`), e suite E2E FinTech (`ALL E2E FINTECH CHECKS PASSED`).
+
+
+## [2026-12-25] Revisão Visual FinTech, Organização de Navegação e Correção de Bugs de Layout (`web-portal`)
+- **Agente:** Frontend FinTech UI/UX Specialist (`cf740131-7a1b-4e5a-971f-40e5e4af8075`)
+- **Navegação Profissional & Eliminação de Banners Duplicados (`app/page.tsx`, `HomeDashboardSection.tsx`, `UserCard.tsx`, `DashboardSidebar.tsx`, `DashboardHeader.tsx`, `MobileBottomNav.tsx`, `CommandPalette.tsx`, `Header.tsx`)**:
+  - Corrigido o crash do botão rápido `Serviços` em `HomeDashboardSection.tsx` (`onNavigate('bills')` -> `onNavigate('paybill')`) e protegido `TAB_HELP_MAP` em `app/page.tsx` com fallback seguro.
+  - Eliminados os dois banners de saldo empilhados em `storepay`, `cashin` e `agent` restringindo `showHeroCard` em `app/page.tsx` apenas a `['backoffice', 'developer']`; sincronizado `hideBalance` em `UserCard.tsx` diretamente com `useAuth()` e adicionado atalho 1-clique `Smart NFC`.
+  - Reorganizado `DashboardSidebar.tsx` em 4 grupos FinTech limpos em `pt-MZ` (`Carteira & Pagamentos`, `Vouchers & Comunidade`, `Área Comercial & Admin` e `Mais Ferramentas & Conta` com acordeão `"Mais Serviços"` auto-expansível), botão de topo **"Aproximar / Smart NFC"** e remoção de jargão técnico (`N-02`, `SHA-256`, `Links/Out`, `Demo`, `Hub 8 Pilares`).
+  - Adicionado botão rápido **NFC** no `DashboardHeader.tsx`, reorganizados os 5 atalhos do `MobileBottomNav.tsx` (`Início`, `Depositar`, `Enviar`, `Cartão`, `Menu`) e adicionadas ações diretas de Smart NFC na `CommandPalette.tsx`.
+- **Correção Crítica de Renderização e Redesign de Depósitos (`WalletCashInSection.tsx`)**:
+  - Corrigido o bug em que clicar em `Gerar KeshPin` (`mode === 'convert'`) renderizava simultaneamente o formulário de `Merge` e o de `Convert`: agora cada um dos 4 modos (`1. Mobile Money`, `2. Depositar KeshPin`, `3. Gerar KeshPin`, `4. Juntar PINs`) renderiza exclusivamente a sua vista, com cartões visuais de operadora (`M-Pesa`, `e-Mola`, `mKesh`, `SIMOrede`) e saldo sincronizado com `hideBalance`.
+- **Polimento de Transferências, QR 120s e Pagamento de Serviços (`StorePaymentSection.tsx`, `PayBillDemoSection.tsx`, `PillarsHubSection.tsx`, `VirtualCardSection.tsx`)**:
+  - Removido jargão externo (`Cash App`, `Capitec`), adicionada barra de progresso visual de 120s no QR dinâmico, alinhados os botões `Ler QR` + `Procurar` sem overflow em ecrãs móveis de 360px e polido o fluxo em 2 passos de `PayBillDemoSection.tsx` com selo discreto `"Ambiente de Demonstração"`.
+- **Padronização de Modais, Z-Index e Renovação JWT no PIN (`globals.css`, `SmartNfcModal.tsx`, `PinConfirmModal.tsx`, `GlobalCardApprovalModal.tsx`, `KeshQRScannerModal.tsx`, `SecurityAuditModal.tsx`)**:
+  - Definidas animações `.animate-fade-in` e `.animate-slide-up` em `app/globals.css` e hierarquia estrita de `z-index` (`Sidebar z-50` < `CommandPalette z-[90]` < `Cartão Horizontal z-[95]` < `SecurityAuditModal z-[110]` < `SmartNfcModal z-[120]` < `KeshQRScannerModal z-[130]` < `PinConfirmModal z-[145]`).
+  - Modais convertidos em *bottom-sheet* responsivo em mobile (`items-end sm:items-center`, `rounded-t-3xl sm:rounded-3xl`), visual hardware contactless para os 4 dígitos Tap em `SmartNfcModal.tsx`, e migração de `PinConfirmModal.tsx` + `GlobalCardApprovalModal.tsx` para `apiFetch` (com auto-refresh JWT em `401` e auto-confirmação suave ao digitar o 4.º dígito).
+- **Verificação**: `tsc --noEmit` executado em `web-portal` com `0` erros.

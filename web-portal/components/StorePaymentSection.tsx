@@ -41,6 +41,8 @@ import {
   ShieldCheck,
   XCircle,
   Camera,
+  Eye,
+  EyeOff,
   ArrowUpRight,
   ArrowDownLeft,
 } from 'lucide-react';
@@ -140,7 +142,7 @@ function formatCountdownMMSS(totalSec: number): string {
 
 export const StorePaymentSection: React.FC = () => {
   const router = useRouter();
-  const { user, token, balanceCents, refreshProfile } = useAuth();
+  const { user, token, balanceCents, hideBalance, toggleHideBalance, refreshProfile } = useAuth();
   const canSell =
     user?.role === 'MERCHANT_ADMIN' ||
     user?.role === 'AGENT_POS' ||
@@ -690,26 +692,45 @@ export const StorePaymentSection: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Top Banner — Philosophy Reminder */}
-      <div className="kesh-card-gradient rounded-3xl p-5 sm:p-6 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg">
+      {/* Top Banner — Clean FinTech Header */}
+      <div className="kesh-card-gradient rounded-3xl p-5 sm:p-6 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg ring-1 ring-amber-400/20">
         <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur flex items-center justify-center border border-white/20">
-            <Sparkles className="w-6 h-6 text-amber-300" />
+          <div className="w-12 h-12 rounded-2xl bg-white/15 backdrop-blur flex items-center justify-center border border-white/20 shrink-0">
+            <Send className="w-5 h-5 text-amber-300" />
           </div>
           <div>
-            <h2 className="text-lg font-extrabold tracking-tight">KeshPay • Rápido como Cash App</h2>
+            <h2 className="text-lg sm:text-xl font-extrabold tracking-tight">
+              Enviar, Receber &amp; Pagar em Loja
+            </h2>
             <p className="text-xs text-emerald-100/90">
-              Facilita a circulação de moeda em bancas, lojas e entre pessoas — complemento ao M-Pesa, e-Mola e mKesh.
+              Transferências instantâneas entre contas, QR dinâmico, Token 6D presencial e Smart NFC 1:1.
             </p>
           </div>
         </div>
-        <div className="text-left sm:text-right bg-black/20 rounded-2xl px-4 py-2.5 border border-white/10">
-          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200 block">
-            Saldo Disponível
-          </span>
-          <span className="text-2xl font-black text-white tabular-nums">
-            {formatMT(balanceCents)} <span className="text-amber-300 text-sm">MT</span>
-          </span>
+        <div className="flex items-center justify-between sm:justify-end gap-3 bg-black/20 rounded-2xl px-4 py-2.5 border border-white/10 shrink-0">
+          <div className="text-left sm:text-right">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200 block">
+              Saldo Disponível
+            </span>
+            <span className="text-xl sm:text-2xl font-black text-white tabular-nums">
+              {hideBalance ? (
+                '••••••'
+              ) : (
+                <>
+                  {formatMT(balanceCents)} <span className="text-amber-300 text-sm">MT</span>
+                </>
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={toggleHideBalance}
+            aria-label={hideBalance ? 'Mostrar saldo' : 'Ocultar saldo'}
+            title={hideBalance ? 'Mostrar saldo' : 'Ocultar saldo'}
+            className="min-h-[38px] min-w-[38px] rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center text-emerald-100 hover:text-white transition"
+          >
+            {hideBalance ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
+          </button>
         </div>
       </div>
 
@@ -809,50 +830,50 @@ export const StorePaymentSection: React.FC = () => {
             </div>
           )}
 
-          {/* ==================== MODE 1: PAGAR (CASH APP STYLE) ==================== */}
+          {/* ==================== MODE 1: ENVIAR & PAGAR ==================== */}
           {mode === 'pay' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-              {/* Left: Cash App Numpad */}
-              <div className="bg-slate-50/70 rounded-3xl p-5 border border-slate-200/70 space-y-4">
-                <div className="text-center py-3">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+              {/* Left: Sleek FinTech Numpad */}
+              <div className="bg-slate-50/80 rounded-3xl p-5 border border-slate-200/80 space-y-4 shadow-inner">
+                <div className="rounded-2xl bg-white border border-slate-200/80 px-4 py-4 text-center shadow-sm">
+                  <span className="text-[10px] font-extrabold uppercase tracking-widest text-slate-400 block">
                     Montante a Enviar
                   </span>
-                  <div className="text-5xl font-black text-slate-900 tracking-tight tabular-nums mt-1">
-                    {Number(payAmountStr || '0').toLocaleString('pt-MZ')}
-                    <span className="text-2xl text-emerald-600 ml-2">MT</span>
+                  <div className="text-4xl sm:text-5xl font-black text-slate-900 tracking-tight tabular-nums mt-1">
+                    {formatMT(parseMTToCents(payAmountStr))}
+                    <span className="text-xl sm:text-2xl text-emerald-600 ml-2 font-extrabold">MT</span>
                   </div>
                 </div>
 
                 {/* Quick Amount Chips */}
-                <div className="flex flex-wrap justify-center gap-2">
+                <div className="flex flex-wrap justify-center gap-1.5">
                   {[50, 100, 200, 500, 1000].map((v) => (
                     <button
                       key={v}
                       type="button"
                       onClick={() => addQuickAmount(v)}
-                      className="px-3 py-1 rounded-full bg-white hover:bg-emerald-600 hover:text-white text-emerald-700 border border-emerald-200 text-xs font-bold tabular-nums transition active:scale-95"
+                      className="min-h-[34px] px-3 py-1 rounded-full bg-white hover:bg-emerald-600 hover:text-white text-emerald-700 border border-emerald-200 text-xs font-extrabold tabular-nums transition active:scale-95 shadow-sm"
                     >
-                      +{v}
+                      +{v} MT
                     </button>
                   ))}
                   <button
                     type="button"
                     onClick={() => setPayAmountStr('0')}
-                    className="px-3 py-1 rounded-full bg-slate-200/70 hover:bg-slate-300 text-slate-700 text-xs font-bold transition"
+                    className="min-h-[34px] px-3 py-1 rounded-full bg-slate-200/80 hover:bg-slate-300 text-slate-700 text-xs font-bold transition"
                   >
                     Limpar
                   </button>
                 </div>
 
-                {/* Clean Numpad */}
-                <div className="grid grid-cols-3 gap-2 pt-1">
+                {/* Tactile Numpad */}
+                <div className="grid grid-cols-3 gap-2 pt-0.5">
                   {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((d) => (
                     <button
                       key={d}
                       type="button"
                       onClick={() => appendDigit(d)}
-                      className="kesh-numpad-btn tabular-nums"
+                      className="kesh-numpad-btn bg-white shadow-sm tabular-nums"
                     >
                       {d}
                     </button>
@@ -860,56 +881,57 @@ export const StorePaymentSection: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => appendDigit('00')}
-                    className="kesh-numpad-btn text-sm tabular-nums"
+                    className="kesh-numpad-btn bg-white shadow-sm text-sm tabular-nums"
                   >
                     00
                   </button>
                   <button
                     type="button"
                     onClick={() => appendDigit('0')}
-                    className="kesh-numpad-btn tabular-nums"
+                    className="kesh-numpad-btn bg-white shadow-sm tabular-nums"
                   >
                     0
                   </button>
                   <button
                     type="button"
                     onClick={backspaceDigit}
-                    className="kesh-numpad-btn flex items-center justify-center"
+                    aria-label="Apagar último dígito"
+                    className="kesh-numpad-btn bg-white shadow-sm flex items-center justify-center"
                   >
                     <Delete className="w-5 h-5 text-slate-600" />
                   </button>
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                    Finalidade (aparece no histórico)
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1.5">
+                    Descrição / Motivo (visível no extrato)
                   </label>
                   <input
                     type="text"
                     value={payPurpose}
                     onChange={(e) => setPayPurpose(e.target.value)}
-                    placeholder="Ex: Pão e leite, chapa, serviço..."
-                    className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    placeholder="Ex: Compras na mercearia, transporte, serviço..."
+                    className="w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
               </div>
 
               {/* Right: Choose HOW to pay */}
               <div className="space-y-4">
-                <div className="grid grid-cols-3 gap-2 bg-slate-100 p-1.5 rounded-2xl">
+                <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1.5 rounded-2xl border border-slate-200/70">
                   <button
                     type="button"
                     onClick={() => {
                       setPayMethod('code');
                       setErrorMsg(null);
                     }}
-                    className={`py-2 px-2 rounded-xl text-[11px] font-bold transition ${
+                    className={`min-h-[40px] py-2 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition ${
                       payMethod === 'code'
                         ? 'bg-white text-emerald-700 shadow-sm'
-                        : 'text-slate-500'
+                        : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    Código / @user
+                    Conta / @user
                   </button>
                   <button
                     type="button"
@@ -917,10 +939,10 @@ export const StorePaymentSection: React.FC = () => {
                       setPayMethod('token');
                       setErrorMsg(null);
                     }}
-                    className={`py-2 px-2 rounded-xl text-[11px] font-bold transition ${
+                    className={`min-h-[40px] py-2 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold transition ${
                       payMethod === 'token'
                         ? 'bg-white text-emerald-700 shadow-sm'
-                        : 'text-slate-500'
+                        : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
                     Token 6D Loja
@@ -931,13 +953,14 @@ export const StorePaymentSection: React.FC = () => {
                       setPayMethod('nfc');
                       setErrorMsg(null);
                     }}
-                    className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                    className={`min-h-[40px] py-2 px-2 rounded-xl text-[11px] sm:text-xs font-extrabold flex items-center justify-center gap-1 transition ${
                       payMethod === 'nfc'
                         ? 'bg-white text-emerald-700 shadow-sm'
-                        : 'text-slate-500'
+                        : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    <Wifi className="w-3.5 h-3.5" /> Smart NFC
+                    <Wifi className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Smart NFC 1:1</span>
                   </button>
                 </div>
 
@@ -948,80 +971,75 @@ export const StorePaymentSection: React.FC = () => {
                       <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-400 animate-kesh-pop space-y-2">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <p className="text-sm font-black text-emerald-900 flex items-center gap-2 tabular-nums">
-                            <CheckCircle2 className="w-5 h-5 text-emerald-600" />
-                            Pago na hora! {formatMT(codeReceipt.amount_cents)} MT
+                            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                            <span>Transferência concluída • {formatMT(codeReceipt.amount_cents)} MT</span>
                           </p>
                           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-black uppercase tracking-wide shadow-sm">
                             <ShieldCheck className="w-3 h-3" />
-                            Handshake Verificado ✓
+                            Confirmado
                           </span>
                         </div>
                         <p className="text-xs text-emerald-800">
-                          Enviado para <strong>{codeReceipt.recipient_name}</strong> (
+                          Destinatário: <strong>{codeReceipt.recipient_name}</strong> (
                           {roleLabel(codeReceipt.recipient_role)})
                         </p>
                         <p className="text-[11px] text-emerald-700 tabular-nums">
-                          Finalidade: {codeReceipt.purpose} • Saldo restante:{' '}
-                          <strong>{formatMT(codeReceipt.new_sender_balance_cents)} MT</strong>
+                          Motivo: {codeReceipt.purpose}
+                          {!hideBalance && (
+                            <>
+                              {' '}• Saldo atual:{' '}
+                              <strong>{formatMT(codeReceipt.new_sender_balance_cents)} MT</strong>
+                            </>
+                          )}
                         </p>
                         {codeReceipt.fingerprint && (
                           <div className="pt-1">
                             <span className="inline-block font-mono text-[10px] bg-white/80 text-emerald-900 border border-emerald-200 px-2.5 py-1 rounded-lg break-all">
-                              Fingerprint: {codeReceipt.fingerprint}
+                              Comprovativo: {codeReceipt.fingerprint}
                             </span>
                           </div>
                         )}
                       </div>
                     )}
 
-                    <div>
-                      <div className="flex items-center justify-between mb-1.5">
-                        <label className="block text-xs font-bold text-slate-700">
-                          ID Mãe (6 dígitos), @username, Telefone ou QR
-                        </label>
+                    <div className="space-y-2">
+                      <label className="block text-xs font-extrabold text-slate-700">
+                        Destinatário (@utilizador, ID Mãe 6 dígitos ou Telemóvel)
+                      </label>
+
+                      <RecipientAutocompleteInput
+                        value={sellerCode}
+                        onChange={(val) => {
+                          setSellerCode(val);
+                          setSellerInfo(null);
+                        }}
+                        token={token}
+                        placeholder="Ex: @carlos, 881920 ou 841234567"
+                        className="w-full min-h-[48px] px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                        required
+                      />
+
+                      <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
                           onClick={() => setQrScannerOpen(true)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition"
+                          className="min-h-[44px] px-3 py-2 rounded-2xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold flex items-center justify-center gap-1.5 transition"
                         >
-                          <Camera className="w-3.5 h-3.5" />
+                          <Camera className="w-4 h-4 text-emerald-700 shrink-0" />
                           <span>Ler QR</span>
-                        </button>
-                      </div>
-                      <div className="flex gap-2">
-                        <div className="flex-1">
-                          <RecipientAutocompleteInput
-                            value={sellerCode}
-                            onChange={(val) => {
-                              setSellerCode(val);
-                              setSellerInfo(null);
-                            }}
-                            token={token}
-                            placeholder="Ex: @carlos, 881920 ou 841234567"
-                            className="w-full px-4 py-3 rounded-2xl border border-slate-300 font-mono text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                            required
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setQrScannerOpen(true)}
-                          className="px-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 transition"
-                          title="Ler QR Code"
-                        >
-                          <QrCode className="w-4 h-4" />
                         </button>
                         <button
                           type="button"
                           onClick={handleLookupSeller}
-                          disabled={lookupLoading}
-                          className="px-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1 transition"
-                          title="Verificar destinatário"
+                          disabled={lookupLoading || !sellerCode.trim()}
+                          className="min-h-[44px] px-3 py-2 rounded-2xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition"
                         >
-                          <Search className="w-4 h-4" />
+                          <Search className="w-4 h-4 text-amber-300 shrink-0" />
+                          <span>{lookupLoading ? 'A procurar...' : 'Procurar'}</span>
                         </button>
                       </div>
 
-                      <label className="mt-2.5 flex items-center gap-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-200/80 cursor-pointer select-none">
+                      <label className="mt-2 flex items-center gap-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-200/80 cursor-pointer select-none">
                         <input
                           type="checkbox"
                           checked={isPrivateTransfer}
@@ -1029,28 +1047,28 @@ export const StorePaymentSection: React.FC = () => {
                           className="w-4 h-4 accent-emerald-600 rounded"
                         />
                         <div className="text-xs">
-                          <span className="font-bold text-slate-900">Pagamento Privado (Modo Oculto)</span>
+                          <span className="font-bold text-slate-900">Envio Privado (Identidade Oculta)</span>
                           <p className="text-[11px] text-slate-500">
-                            O recetor vê o valor e a referência, mas os seus dados ficam ocultos na interface.
+                            O destinatário recebe o valor e o comprovativo sem ver os seus dados pessoais.
                           </p>
                         </div>
                       </label>
                     </div>
 
                     {sellerInfo && (
-                      <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 flex items-center gap-3 animate-kesh-pop">
-                        <div className="w-10 h-10 rounded-full bg-emerald-600 text-white font-black flex items-center justify-center">
+                      <div className="p-4 rounded-2xl bg-emerald-50/80 border border-emerald-200 flex items-center gap-3.5 animate-kesh-pop">
+                        <div className="w-11 h-11 rounded-2xl bg-emerald-600 text-white font-black text-sm flex items-center justify-center shrink-0 shadow-sm">
                           {sellerInfo.name.slice(0, 2).toUpperCase()}
                         </div>
                         <div className="flex-1 min-w-0">
-                          <p className="text-sm font-extrabold text-slate-900 flex items-center gap-1 truncate">
-                            {sellerInfo.name}
+                          <p className="text-sm font-extrabold text-slate-900 flex items-center gap-1.5 truncate">
+                            <span className="truncate">{sellerInfo.name}</span>
                             <BadgeCheck className="w-4 h-4 text-emerald-600 flex-shrink-0" />
                           </p>
-                          <p className="text-[11px] text-emerald-700 font-semibold tabular-nums">
+                          <p className="text-[11px] text-emerald-800 font-semibold tabular-nums truncate">
                             {roleLabel(sellerInfo.role)} •{' '}
                             {formatKeshIdDigits(sellerInfo.kesh_id) !== '—'
-                              ? `ID ${formatKeshIdDigits(sellerInfo.kesh_id)}`
+                              ? `ID Mãe ${formatKeshIdDigits(sellerInfo.kesh_id)}`
                               : sellerInfo.phone_mask}
                           </p>
                         </div>
@@ -1060,11 +1078,11 @@ export const StorePaymentSection: React.FC = () => {
                     <button
                       type="submit"
                       disabled={submitting}
-                      className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-sm font-black tabular-nums shadow-lg shadow-emerald-600/25 disabled:opacity-50 transition"
+                      className="w-full min-h-[48px] py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white text-sm font-black tabular-nums shadow-lg shadow-emerald-600/25 disabled:opacity-50 transition"
                     >
                       {submitting
-                        ? 'A processar...'
-                        : `Pagar ${Number(payAmountStr || '0').toLocaleString('pt-MZ')} MT`}
+                        ? 'A enviar...'
+                        : `Enviar ${formatMT(parseMTToCents(payAmountStr))} MT`}
                     </button>
                   </form>
                 )}
@@ -1317,7 +1335,7 @@ export const StorePaymentSection: React.FC = () => {
           {/* ==================== MODE 2: RECEBER (QR DINÂMICO 120s PURO — SEPARADO DO NFC) ==================== */}
           {mode === 'myqr' && (
             <div className="max-w-md mx-auto text-center space-y-5 animate-kesh-pop">
-              <div className="kesh-voucher-ticket rounded-3xl p-7 shadow-lg space-y-4">
+              <div className="kesh-voucher-ticket rounded-3xl p-6 sm:p-7 shadow-lg space-y-4">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
                     <BadgeCheck className="w-3.5 h-3.5" />
@@ -1340,9 +1358,21 @@ export const StorePaymentSection: React.FC = () => {
                       <RefreshCw
                         className={`w-3 h-3 ${dynamicQrLoading ? 'animate-spin text-emerald-600' : ''}`}
                       />
-                      <span>Renovar QR</span>
+                      <span>Renovar</span>
                     </button>
                   </div>
+                </div>
+
+                {/* Visual 120s Progress Bar */}
+                <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-1000 ease-linear ${
+                      dynamicQrSecondsLeft <= 20 ? 'bg-amber-500' : 'bg-emerald-500'
+                    }`}
+                    style={{
+                      width: `${Math.min(100, Math.max(3, (dynamicQrSecondsLeft / 120) * 100))}%`,
+                    }}
+                  />
                 </div>
 
                 <div>
@@ -1350,29 +1380,31 @@ export const StorePaymentSection: React.FC = () => {
                     {user?.full_name || user?.username}
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    QR Dinâmico ISO renovado a cada 2 minutos para receber Kesh na hora
+                    Apresente este Código QR dinâmico (renovado a cada 2 minutos) para receber Kesh na hora
                   </p>
                 </div>
 
-                <div className="flex justify-center">
+                <div className="flex justify-center py-1">
                   <KeshQRCode value={myQrPayload} size={208} />
                 </div>
 
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 flex items-center justify-between">
-                  <div className="text-left">
-                    <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                      Seu ID Mãe para Receber
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 flex items-center justify-between gap-3">
+                  <div className="text-left min-w-0">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                      O Meu ID Mãe para Receber
                     </span>
                     <span className="text-lg font-mono font-black text-emerald-700 tabular-nums">
                       {sellerDisplayCode}
                     </span>
                   </div>
                   <button
+                    type="button"
                     onClick={() => copyText(sellerDisplayCode, 'myqr')}
-                    className="p-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white transition"
-                    title="Copiar código"
+                    className="min-h-[38px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition shrink-0"
+                    title="Copiar ID Mãe"
                   >
-                    {myQrCopied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                    {myQrCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{myQrCopied ? 'Copiado' : 'Copiar'}</span>
                   </button>
                 </div>
 
@@ -1380,24 +1412,24 @@ export const StorePaymentSection: React.FC = () => {
                   href={whatsappReceiveLink}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-2 shadow-md transition"
+                  className="w-full min-h-[46px] py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 transition"
                 >
                   <Share2 className="w-4 h-4" />
-                  Partilhar Meu Código no WhatsApp
+                  <span>Partilhar no WhatsApp</span>
                 </a>
               </div>
 
-              <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-900 text-white px-4 py-3 text-left">
+              <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-900 text-white px-4 py-3.5 text-left">
                 <div>
                   <p className="text-xs font-extrabold">Prefere cobrar ou receber por aproximação?</p>
                   <p className="text-[11px] text-slate-400">
-                    Use a central Smart NFC 1:1 separada (sem ativar sessões em segundo plano).
+                    Abra o Smart NFC 1:1 para gerar uma cobrança rápida com código de 4 dígitos.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => openSmartNfcModal({ tab: 'charge' })}
-                  className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shrink-0 flex items-center gap-1.5 transition"
+                  className="min-h-[38px] px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shrink-0 flex items-center gap-1.5 transition"
                 >
                   <Wifi className="w-3.5 h-3.5" />
                   <span>Smart NFC</span>

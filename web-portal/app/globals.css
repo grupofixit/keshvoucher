@@ -146,6 +146,34 @@ body {
   }
 }
 
+@keyframes kesh-fade-in {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes kesh-slide-up {
+  0% {
+    transform: translateY(20px);
+    opacity: 0;
+  }
+  100% {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.animate-fade-in {
+  animation: kesh-fade-in 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-slide-up {
+  animation: kesh-slide-up 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
 .animate-kesh-radar {
   animation: kesh-radar-pulse 2.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }

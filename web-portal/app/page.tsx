@@ -45,8 +45,8 @@ const TAB_HELP_MAP: Record<Exclude<TabType, 'docs'>, { sectionId: string; title:
   },
   pocket: {
     sectionId: 'vouchers',
-    title: 'My Pocket (Meus Vouchers)',
-    description: 'Acompanhe os seus KeshPins, Tickets e Cupões ativos, usados ou prestes a expirar.',
+    title: 'Meus Vouchers',
+    description: 'Acompanhe os seus KeshPins, bilhetes e cupões ativos, usados ou prestes a expirar.',
   },
   contacts: {
     sectionId: 'pagar',
@@ -55,92 +55,92 @@ const TAB_HELP_MAP: Record<Exclude<TabType, 'docs'>, { sectionId: string; title:
   },
   paybill: {
     sectionId: 'inicio',
-    title: 'Pagamentos (Pay Bill • Modo Demo)',
-    description: 'Pague os seus serviços pessoais (Credelec EDM, FIPAG, DStv/GOtv/Zap e recargas) usando o catálogo unificado.',
+    title: 'Pagar Serviços',
+    description: 'Pague os seus serviços pessoais (Credelec EDM, FIPAG, DStv/GOtv/Zap e recargas) com saldo Kesh.',
   },
   groups: {
     sectionId: 'pagar',
-    title: 'Carteiras de Grupo (N-02)',
+    title: 'Carteiras de Grupo',
     description: 'Crie grupos para Família, Amigos ou Trabalho com saldo partilhado e regras de levantamento.',
   },
   escrow: {
     sectionId: 'seguranca',
-    title: 'Garantia (Compra & Venda Segura)',
+    title: 'Compra Protegida',
     description: 'Retenha fundos em garantia até confirmar a entrega do produto ou serviço.',
   },
   backoffice: {
     sectionId: 'agentes',
-    title: 'Backoffice FixIT & Custódia',
-    description: 'Acompanhe o saldo em escrow, taxas e a conciliação contabilística em tempo real (1 Kesh = 1 MT).',
+    title: 'Backoffice & Custódia',
+    description: 'Acompanhe o saldo em custódia, taxas e a conciliação contabilística em tempo real (1 Kesh = 1 MT).',
   },
   developer: {
     sectionId: 'agentes',
-    title: 'Portal Developer & API',
+    title: 'API & Integrações',
     description: 'Gira chaves de API, webhooks e a integração do SDK oficial KeshVoucher na sua loja ou sistema.',
   },
   enterprise: {
     sectionId: 'agentes',
-    title: 'Operações Pro & Batch',
-    description: 'Emita vouchers em lote, monitorize filas DLQ e controle o Float dos seus sub-agentes.',
+    title: 'Operações em Lote',
+    description: 'Emita vouchers em lote, monitorize filas de entrega e controle o saldo dos seus sub-agentes.',
   },
   agent: {
     sectionId: 'agentes',
-    title: 'Terminal POS do Agente',
+    title: 'Terminal POS',
     description: 'Emita talões com KeshPin de 16 dígitos e faça recargas rápidas usando códigos de 6 dígitos.',
   },
   cashin: {
     sectionId: 'inicio',
-    title: 'Depósito na Carteira (Cash-In)',
+    title: 'Depositar & KeshPin',
     description: 'Carregue a sua conta em MT via M-Pesa, e-Mola, mKesh, SIMOrede ou resgatando um KeshPin.',
   },
   storepay: {
     sectionId: 'pagar',
-    title: 'Pagar & Receber (KeshPay)',
-    description: 'Use o Cash App Numpad, o Token Loja de 6 dígitos, o seu QR ou a Aproximação (Radar).',
+    title: 'Enviar, Receber & Pagar em Loja',
+    description: 'Envie para qualquer conta, gere Token 6D de loja, mostre o seu QR ou use o Smart NFC 1:1.',
   },
   card: {
     sectionId: 'cartao',
-    title: 'Cartão Virtual Kesh (KVC)',
-    description: 'Mostre o código de barras em modo horizontal, use NFC Tap ou aprove pedidos estilo Capitec.',
+    title: 'Cartão Virtual Kesh',
+    description: 'Mostre o código de barras em modo horizontal, use o Smart NFC ou aprove pedidos no telemóvel.',
   },
   history: {
     sectionId: 'historico',
-    title: 'Histórico & Rastreio SHA-256',
-    description: 'Cada operação inclui impressão digital tx_fingerprint (SHA-256) e handshake em 2 fases.',
+    title: 'Extrato & Comprovativos',
+    description: 'Consulte todos os movimentos, recibos detalhados e referências verificáveis de cada operação.',
   },
   split: {
     sectionId: 'vouchers',
-    title: 'KeshPin, Split & Merge',
-    description: 'Divida vouchers grandes para obter troco imediato ou combine vários num só saldo em MT.',
+    title: 'Dividir & Juntar PINs',
+    description: 'Divida vouchers grandes para obter troco imediato ou junte vários PINs num só saldo em MT.',
   },
   vas: {
     sectionId: 'inicio',
-    title: 'Recargas & Serviços (VAS)',
+    title: 'Pacotes & Recargas',
     description: 'Compre saldo móvel e eletricidade Credelec usando diretamente os seus Kesh (1 Kesh = 1 MT).',
   },
   arcade: {
     sectionId: 'inicio',
-    title: 'Kesh Arcade & Prémios',
-    description: 'Participe na gamificação com saldo Kesh de forma transparente e auditável no extrato.',
+    title: 'Roda de Prémios',
+    description: 'Participe nos giros promocionais com prémios em Kesh creditados na sua carteira.',
   },
   pillars: {
     sectionId: 'vouchers',
-    title: 'Hub 8 Pilares KeshVoucher',
-    description: 'Verifique PINs, envie Gift Vouchers, crie Payment Links e solicite Cash-Out auditável.',
+    title: 'Presentes, Links & Saque',
+    description: 'Verifique PINs, envie Vouchers Presente, crie Links de Cobrança e levante para carteira móvel.',
   },
   ussd: {
     sectionId: 'inicio',
-    title: 'Simulador USSD (*777#)',
-    description: 'Teste o fluxo completo de autoatendimento offline para registo KYC, saldo e resgate de PIN.',
+    title: 'Simulador *777#',
+    description: 'Experimente o menu USSD offline para registo, consulta de saldo e resgate de PIN.',
   },
   profile: {
     sectionId: 'seguranca',
-    title: 'Perfil, KYC & Segurança',
-    description: 'Proteja a sua conta com PIN transacional e lembre-se: a sessão encerra após 5 min de inatividade.',
+    title: 'Perfil & Segurança',
+    description: 'Proteja a sua conta com PIN transacional e gira os seus limites e dados pessoais.',
   },
   verifications: {
     sectionId: 'agentes',
-    title: 'Verificar Contas',
+    title: 'Aprovar Contas',
     description: 'Confirme ou recuse os pedidos de registo de clientes, agentes e comerciantes.',
   },
 };
@@ -236,8 +236,9 @@ function PortalContent() {
     return <AuthLoginScreen />;
   }
 
-  // Mostrar cartão resumo hero apenas nos hubs principais (evita scroll desnecessário em sub-telas)
-  const showHeroCard = ['backoffice', 'developer', 'agent', 'cashin', 'storepay'].includes(activeTab);
+  // Mostrar cartão resumo hero apenas nas telas sem cabeçalho próprio de saldo (evita banners duplicados)
+  const showHeroCard = ['backoffice', 'developer'].includes(activeTab);
+  const activeHelp = TAB_HELP_MAP[activeTab as Exclude<TabType, 'docs'>] || TAB_HELP_MAP.home;
 
   return (
     <DashboardLayout
@@ -248,7 +249,7 @@ function PortalContent() {
       onLogout={logout}
       onOpenSecurity={() => setIsSecurityModalOpen(true)}
     >
-      {/* Top Welcome UserCard Banner (apenas nos hubs principais) */}
+      {/* Top Welcome UserCard Banner (apenas nos hubs administrativos sem banner próprio) */}
       {showHeroCard && (
         <UserCard
           user={user}
@@ -262,9 +263,9 @@ function PortalContent() {
         <div className={`flex items-center justify-end ${showHeroCard ? 'mt-1' : ''} mb-3`}>
           <InfoTip
             label="Ajuda"
-            title={TAB_HELP_MAP[activeTab].title}
-            description={TAB_HELP_MAP[activeTab].description}
-            sectionId={TAB_HELP_MAP[activeTab].sectionId}
+            title={activeHelp.title}
+            description={activeHelp.description}
+            sectionId={activeHelp.sectionId}
             onOpenDocs={openDocsAt}
             align="right"
           />

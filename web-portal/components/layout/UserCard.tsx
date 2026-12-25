@@ -4,16 +4,17 @@
 
 'use client';
 
-import React, { useEffect, useState } from 'react';
-import { UserProfile } from '../AuthContext';
+import React, { useState } from 'react';
+import { UserProfile, useAuth } from '../AuthContext';
 import { TabType } from '../Header';
+import { openSmartNfcModal } from '../nfc/useSmartNfcSession';
 import { formatKeshIdDigits, formatMT } from '../../lib/api';
 import {
   Copy,
   Check,
-  Scissors,
+  Wifi,
   ArrowDownCircle,
-  QrCode,
+  Send,
   CreditCard,
   Eye,
   EyeOff,
@@ -25,35 +26,13 @@ export interface UserCardProps {
   onNavigate: (tab: TabType) => void;
 }
 
-const HIDE_BALANCE_KEY = 'kesh_hide_balance';
-
 export const UserCard: React.FC<UserCardProps> = ({
   user,
   balanceCents,
   onNavigate,
 }) => {
+  const { hideBalance, toggleHideBalance } = useAuth();
   const [copied, setCopied] = useState(false);
-  const [hideBalance, setHideBalance] = useState(false);
-
-  useEffect(() => {
-    try {
-      setHideBalance(localStorage.getItem(HIDE_BALANCE_KEY) === '1');
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
-
-  const toggleBalance = () => {
-    setHideBalance((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(HIDE_BALANCE_KEY, next ? '1' : '0');
-      } catch {
-        // ignore storage errors
-      }
-      return next;
-    });
-  };
 
   const keshIdDigits = formatKeshIdDigits(user.kesh_id);
 
@@ -121,10 +100,10 @@ export const UserCard: React.FC<UserCardProps> = ({
 
             <button
               type="button"
-              onClick={toggleBalance}
+              onClick={toggleHideBalance}
               aria-label={hideBalance ? 'Mostrar saldo' : 'Ocultar saldo'}
               title={hideBalance ? 'Mostrar saldo' : 'Ocultar saldo'}
-              className="mt-3 p-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-emerald-100 hover:text-white transition min-h-[40px] min-w-[40px] flex items-center justify-center"
+              className="mt-3 p-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-emerald-100 hover:text-white transition min-h-[44px] min-w-[44px] flex items-center justify-center"
             >
               {hideBalance ? (
                 <Eye className="w-4 h-4" aria-hidden="true" />
@@ -142,8 +121,8 @@ export const UserCard: React.FC<UserCardProps> = ({
             onClick={() => onNavigate('storepay')}
             className="flex flex-col items-center justify-center min-h-[72px] px-2 sm:px-4 py-2.5 rounded-2xl bg-emerald-500/30 hover:bg-emerald-500/45 border border-emerald-300/30 transition active:scale-95"
           >
-            <QrCode className="w-5 h-5 text-amber-300 mb-1" aria-hidden="true" />
-            <span className="text-[11px] font-bold text-white whitespace-nowrap">Pagar</span>
+            <Send className="w-5 h-5 text-amber-300 mb-1" aria-hidden="true" />
+            <span className="text-[11px] font-bold text-white whitespace-nowrap">Enviar</span>
           </button>
 
           <button
@@ -166,11 +145,11 @@ export const UserCard: React.FC<UserCardProps> = ({
 
           <button
             type="button"
-            onClick={() => onNavigate('split')}
-            className="flex flex-col items-center justify-center min-h-[72px] px-2 sm:px-4 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/15 transition active:scale-95"
+            onClick={() => openSmartNfcModal({ tab: 'tap' })}
+            className="flex flex-col items-center justify-center min-h-[72px] px-2 sm:px-4 py-2.5 rounded-2xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-300/30 transition active:scale-95"
           >
-            <Scissors className="w-5 h-5 text-amber-200 mb-1" aria-hidden="true" />
-            <span className="text-[11px] font-bold text-white whitespace-nowrap">Split</span>
+            <Wifi className="w-5 h-5 text-amber-300 mb-1" aria-hidden="true" />
+            <span className="text-[11px] font-bold text-white whitespace-nowrap">Smart NFC</span>
           </button>
         </div>
       </div>

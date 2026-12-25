@@ -654,10 +654,10 @@ export const PillarsHubSection: React.FC = () => {
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-amber-400/30 text-amber-300 text-[11px] font-extrabold uppercase tracking-wider">
               <Sparkles className="w-3.5 h-3.5" />
-              <span>Hub 8 Pilares KeshVoucher</span>
+              <span>Presentes, Links &amp; Levantamentos</span>
             </div>
             <h2 className="text-2xl sm:text-3xl font-black tracking-tight">
-              Serviços Essenciais, Gift Cards &amp; Governança
+              Vouchers Presente, Links de Cobrança &amp; Saque
             </h2>
             <p className="text-sm text-emerald-100/90 max-w-2xl">
               Verificação pública de KeshPin sem consumo, emissão de Gift Vouchers para WhatsApp, levantamentos

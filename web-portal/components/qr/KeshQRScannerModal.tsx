@@ -271,11 +271,14 @@ export const KeshQRScannerModal: React.FC<KeshQRScannerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[140] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-[130] bg-slate-950/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fade-in"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-slate-900 text-white rounded-3xl p-5 sm:p-6 border border-emerald-500/30 shadow-2xl space-y-4"
+        className="w-full sm:max-w-md bg-slate-900 text-white rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 border border-emerald-500/30 shadow-2xl space-y-4 max-h-[94vh] overflow-y-auto safe-bottom animate-slide-up"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
@@ -331,15 +334,15 @@ export const KeshQRScannerModal: React.FC<KeshQRScannerModalProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="py-3 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 transition"
+            className="min-h-[46px] py-3 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center justify-center gap-1.5 transition"
           >
-            <ImagePlus className="w-4 h-4" />
-            Ler Imagem / Captura
+            <ImagePlus className="w-4 h-4 shrink-0" />
+            <span>Ler Imagem</span>
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="py-3 px-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition"
+            className="min-h-[46px] py-3 px-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition"
           >
             Cancelar
           </button>

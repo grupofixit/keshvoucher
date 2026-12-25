@@ -6,16 +6,18 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { TabType } from '../Header';
+import { openSmartNfcModal } from '../nfc/useSmartNfcSession';
 import {
   Search,
+  Home,
   ArrowDownCircle,
-  QrCode,
+  Send,
   CreditCard,
   History,
   Scissors,
   Zap,
   Sparkles,
-  Compass,
+  Gift,
   Smartphone,
   Printer,
   Code2,
@@ -25,6 +27,13 @@ import {
   BookOpen,
   CornerDownLeft,
   X,
+  Wifi,
+  Ticket,
+  Users,
+  Lock,
+  Receipt,
+  Contact,
+  UserCheck,
 } from 'lucide-react';
 
 export interface CommandPaletteProps {
@@ -39,7 +48,9 @@ export interface CommandPaletteProps {
 }
 
 interface CommandItem {
-  id: TabType;
+  id: string;
+  tab?: TabType;
+  action?: 'nfc_tap' | 'nfc_charge';
   label: string;
   hint: string;
   keywords: string;
@@ -48,28 +59,30 @@ interface CommandItem {
 }
 
 const ALL_COMMANDS: CommandItem[] = [
-  { id: 'home', label: 'Início (Home Dashboard)', hint: 'Saldo, Quick Send, Vouchers e Extrato', keywords: 'inicio home dashboard resumo quick send', icon: Compass, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'pocket', label: 'My Pocket (Meus KeshPins)', hint: 'Ativos, Usados, Expirados e Tickets', keywords: 'pocket meus vouchers keshpin tickets cupoes', icon: Scissors, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'contacts', label: 'Contactos & Favoritos', hint: 'Livro de contactos e envio rápido', keywords: 'contactos favoritos amigos pessoas quick send', icon: User, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'groups', label: 'Carteiras de Grupo', hint: 'Família, Amigos e Trabalho partilhado', keywords: 'grupos familia amigos trabalho carteira partilhada', icon: ShieldCheck, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'escrow', label: 'Garantia (Compra Segura)', hint: 'Retenção até entrega confirmada', keywords: 'garantia escrow p2p compra venda disputa', icon: ShieldCheck, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'paybill', label: 'Pagamentos / Pay Bill (Demo)', hint: 'Credelec EDM, FIPAG, DStv, Recargas', keywords: 'paybill pagamentos servicos credelec fipag agua dstv gotv zap', icon: Zap, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'storepay', label: 'Transferir / Pagar (QR 120s & NFC)', hint: 'Numpad, QR Dinâmico, Código, NFC', keywords: 'pagar transferir receber qr aproximar nfc loja codigo', icon: QrCode, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'cashin', label: 'Depositar na Carteira (Cash-In)', hint: 'M-Pesa, e-Mola, mKesh, KeshPin', keywords: 'depositar topup cashin mpesa emola mkesh', icon: ArrowDownCircle, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'card', label: 'Cartão Virtual Kesh (KVC)', hint: 'Código de barras, NFC, Horizontal', keywords: 'cartao card kvc barcode nfc congelar', icon: CreditCard, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'split', label: 'Split / Troco & Merge', hint: 'Fracionar ou juntar KeshPins', keywords: 'split troco merge dividir juntar keshpin voucher', icon: Scissors, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'history', label: 'Histórico & Rastreio SHA-256', hint: 'Recibos e fingerprint auditável', keywords: 'historico extrato recibo fingerprint rastreio', icon: History, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'vas', label: 'Recargas & Credelec (VAS)', hint: 'Vodacom, Movitel, TMcel, EDM', keywords: 'vas credelec recarga dados saldo energia edm', icon: Zap, roles: ['SUPER_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'pillars', label: 'Hub 8 Pilares', hint: 'Verificar PIN, Gift, Cash-Out, Links', keywords: 'gift verificar cashout levantar payment link breakage', icon: Compass, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'arcade', label: 'Kesh Arcade', hint: 'Roda da sorte & prémios', keywords: 'arcade jogo roda premio spin', icon: Sparkles, roles: ['SUPER_ADMIN', 'CONSUMER'] },
-  { id: 'ussd', label: 'Simulador USSD (*777#)', hint: 'Modo offline & registo rápido', keywords: 'ussd 777 offline telefone', icon: Smartphone, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'agent', label: 'Terminal POS do Agente', hint: 'Emitir talão & recarga direta', keywords: 'pos agente talao emitir', icon: Printer, roles: ['SUPER_ADMIN', 'AGENT_POS'] },
-  { id: 'developer', label: 'Portal Developer & API', hint: 'Chaves SDK & Webhooks', keywords: 'dev developer api sdk webhook', icon: Code2, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN'] },
-  { id: 'enterprise', label: 'Operações Pro', hint: 'Batch, DLQ & Sub-agentes', keywords: 'batch dlq subagente pro enterprise', icon: Briefcase, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS'] },
-  { id: 'backoffice', label: 'Backoffice FixIT', hint: 'Custódia Escrow & reconciliação', keywords: 'backoffice admin escrow reconciliacao', icon: ShieldCheck, roles: ['SUPER_ADMIN'] },
-  { id: 'verifications', label: 'Verificar Contas', hint: 'Aprovar registos de clientes, agentes e comerciantes', keywords: 'verificar contas registo aprovar kyc admin agente comerciante cliente', icon: ShieldCheck, roles: ['SUPER_ADMIN'] },
-  { id: 'profile', label: 'Perfil, KYC & PIN Transacional', hint: 'Upgrade de conta e NFC Tap', keywords: 'perfil kyc seguranca pin upgrade senha', icon: User, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'docs', label: 'Como Usar o KeshVoucher', hint: 'Guia rápido e códigos', keywords: 'ajuda guia docs como usar suporte', icon: BookOpen, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'action_nfc_tap', action: 'nfc_tap', label: 'Aproximar / Smart NFC (Pagar ou Receber)', hint: 'Abrir pagamento por aproximação 1:1 instantâneo', keywords: 'nfc tap aproximar contactless codigo 4d', icon: Wifi, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'action_nfc_charge', action: 'nfc_charge', label: 'Cobrar por Smart NFC', hint: 'Gerar cobrança 1:1 por aproximação ou código 4D', keywords: 'cobrar nfc tap aproximacao pos cliente', icon: Wifi, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'home', tab: 'home', label: 'Início', hint: 'Saldo, envio rápido, vouchers ativos e últimas transações', keywords: 'inicio home resumo carteira', icon: Home, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'storepay', tab: 'storepay', label: 'Enviar & Receber', hint: 'Transferências @user, QR dinâmico 120s e Token 6D de loja', keywords: 'enviar pagar transferir receber qr loja codigo', icon: Send, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'cashin', tab: 'cashin', label: 'Depositar & KeshPin', hint: 'M-Pesa, e-Mola, mKesh, SIMOrede, resgatar ou gerar KeshPin', keywords: 'depositar topup cashin mpesa emola mkesh keshpin gerar juntar', icon: ArrowDownCircle, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'card', tab: 'card', label: 'Cartão Virtual', hint: 'Código de barras presencial, modo horizontal e aprovação por PIN', keywords: 'cartao virtual barcode congelar', icon: CreditCard, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'paybill', tab: 'paybill', label: 'Pagar Serviços', hint: 'Credelec EDM, Água FIPAG, DStv, GOtv, Zap e recargas', keywords: 'pagar servicos contas credelec fipag agua dstv gotv zap recarga', icon: Receipt, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'history', tab: 'history', label: 'Extrato', hint: 'Movimentos completos e comprovativos verificáveis', keywords: 'extrato historico recibo comprovativo', icon: History, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'pocket', tab: 'pocket', label: 'Meus Vouchers', hint: 'KeshPins ativos, utilizados, bilhetes e cupões', keywords: 'vouchers meus keshpin bilhetes cupoes', icon: Ticket, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'pillars', tab: 'pillars', label: 'Presentes, Links & Saque', hint: 'Verificar PIN, Vouchers Presente WhatsApp, Links e levantamento', keywords: 'presentes gift verificar saque levantar links cobranca', icon: Gift, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'split', tab: 'split', label: 'Dividir & Juntar PINs', hint: 'Fracionar voucher para troco ou consolidar vários KeshPins', keywords: 'dividir juntar troco split merge keshpin voucher', icon: Scissors, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'groups', tab: 'groups', label: 'Carteiras de Grupo', hint: 'Xitique, família, amigos e trabalho com saldo partilhado', keywords: 'grupos xitique familia amigos trabalho carteira partilhada', icon: Users, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'escrow', tab: 'escrow', label: 'Compra Protegida', hint: 'Pagamento retido em garantia até confirmação de entrega', keywords: 'compra protegida garantia encomenda segura', icon: Lock, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'contacts', tab: 'contacts', label: 'Contactos', hint: 'Livro de contactos favoritos para envio em 1 toque', keywords: 'contactos favoritos amigos pessoas', icon: Contact, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'vas', tab: 'vas', label: 'Pacotes & Recargas', hint: 'Vodacom, Movitel, TMcel e pacotes diretos', keywords: 'pacotes recargas dados saldo vodacom movitel tmcel', icon: Zap, roles: ['SUPER_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'arcade', tab: 'arcade', label: 'Roda de Prémios', hint: 'Giros promocionais com prémios em Kesh', keywords: 'roda premios giros sorte', icon: Sparkles, roles: ['SUPER_ADMIN', 'CONSUMER'] },
+  { id: 'ussd', tab: 'ussd', label: 'Simulador *777#', hint: 'Menu interativo USSD para telemóveis sem internet', keywords: 'ussd 777 offline telefone', icon: Smartphone, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'agent', tab: 'agent', label: 'Terminal POS', hint: 'Emitir talão KeshPin, recargas e atendimento presencial', keywords: 'pos agente talao emitir terminal', icon: Printer, roles: ['SUPER_ADMIN', 'AGENT_POS'] },
+  { id: 'enterprise', tab: 'enterprise', label: 'Operações em Lote', hint: 'Emissão corporativa em massa e gestão de sub-agentes', keywords: 'lote corporativo subagente empresas', icon: Briefcase, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS'] },
+  { id: 'developer', tab: 'developer', label: 'API & Integrações', hint: 'Chaves de API, SDK oficial e configuração de webhooks', keywords: 'api integracoes sdk webhook chaves', icon: Code2, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN'] },
+  { id: 'backoffice', tab: 'backoffice', label: 'Backoffice & Custódia', hint: 'Custódia central, taxas operacionais e reconciliação', keywords: 'backoffice admin custodia taxas reconciliacao', icon: ShieldCheck, roles: ['SUPER_ADMIN'] },
+  { id: 'verifications', tab: 'verifications', label: 'Aprovar Contas', hint: 'Confirmar ou recusar registos de clientes, agentes e lojas', keywords: 'aprovar verificar contas registo admin agente comerciante', icon: UserCheck, roles: ['SUPER_ADMIN'] },
+  { id: 'profile', tab: 'profile', label: 'Perfil & Segurança', hint: 'PIN de segurança, limites por operação e dados pessoais', keywords: 'perfil seguranca pin limites senha', icon: User, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'docs', tab: 'docs', label: 'Ajuda & Guia', hint: 'Guia prático de utilização do KeshVoucher', keywords: 'ajuda guia como usar suporte', icon: BookOpen, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
 ];
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -93,6 +106,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         c.keywords.includes(q)
     );
   }, [query, userRole]);
+
+  const executeItem = (item: CommandItem) => {
+    onClose();
+    if (item.action === 'nfc_tap') {
+      openSmartNfcModal({ tab: 'tap' });
+      return;
+    }
+    if (item.action === 'nfc_charge') {
+      openSmartNfcModal({ tab: 'charge' });
+      return;
+    }
+    if (item.tab) {
+      onSelectTab(item.tab);
+    }
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -122,26 +150,26 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         );
       } else if (e.key === 'Enter' && filtered[selectedIndex]) {
         e.preventDefault();
-        onSelectTab(filtered[selectedIndex].id);
-        onClose();
+        executeItem(filtered[selectedIndex]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, filtered, selectedIndex, onClose, onSelectTab]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, filtered, selectedIndex]);
 
   if (!isOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[90] flex items-start justify-center pt-16 sm:pt-24 px-4 bg-slate-950/55 backdrop-blur-sm animate-kesh-pop"
+      className="fixed inset-0 z-[90] flex items-start justify-center pt-14 sm:pt-24 px-3.5 sm:px-4 bg-slate-950/55 backdrop-blur-sm animate-fade-in"
       role="dialog"
       aria-modal="true"
-      aria-label="Pesquisa rápida de ações KeshVoucher"
+      aria-label="Pesquisa rápida KeshVoucher"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden"
+        className="w-full max-w-lg bg-white rounded-3xl shadow-2xl border border-slate-200 overflow-hidden animate-slide-up"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input */}
@@ -152,7 +180,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Ir para ação... (ex: pagar, depositar, cartão, credelec)"
+            placeholder="Pesquisar funcionalidade... (ex: nfc, enviar, depositar, credelec)"
             className="flex-1 text-sm font-medium text-slate-900 placeholder:text-slate-400 bg-transparent focus:outline-none"
           />
           <button
@@ -169,7 +197,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         <div className="max-h-[55vh] overflow-y-auto p-2 space-y-0.5">
           {filtered.length === 0 ? (
             <p className="text-xs text-slate-400 text-center py-8">
-              Nenhuma ação encontrada para “{query}”.
+              Nenhuma funcionalidade encontrada para “{query}”.
             </p>
           ) : (
             filtered.map((item, idx) => {
@@ -180,10 +208,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   key={item.id}
                   type="button"
                   onMouseEnter={() => setSelectedIndex(idx)}
-                  onClick={() => {
-                    onSelectTab(item.id);
-                    onClose();
-                  }}
+                  onClick={() => executeItem(item)}
                   className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-2xl text-left transition ${
                     isSelected
                       ? 'bg-emerald-50 text-emerald-950'
@@ -195,6 +220,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
                         isSelected
                           ? 'bg-emerald-600 text-white shadow-sm'
+                          : item.action
+                          ? 'bg-amber-50 text-amber-700 border border-amber-200/70'
                           : 'bg-slate-100 text-slate-500'
                       }`}
                     >
@@ -217,7 +244,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         {/* Footer hint */}
         <div className="hidden sm:flex items-center justify-between px-4 py-2 bg-slate-50 border-t border-slate-100 text-[10px] font-semibold text-slate-400">
           <span>↑↓ navegar • Enter abrir • Esc fechar</span>
-          <span className="text-emerald-700 font-bold">KeshVoucher Quick Jump</span>
+          <span className="text-emerald-700 font-bold">Acesso Rápido KeshVoucher</span>
         </div>
       </div>
     </div>
