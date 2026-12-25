@@ -1,0 +1,2418 @@
+# Copyright (c) Grupo FixIT, Limitada. Todos os direitos reservados.
+# Software Licenciado exclusivamente para Grupo FixIT, Limitada.
+# Contacto: dev@grupofixit.co.mz | Produto: KeshVoucher (Moeda Virtual Kesh)
+
+openapi: 3.1.0
+info:
+  title: KeshVoucher Core API
+  version: 2.0.0
+  summary: Switch Financeiro, Carteira Digital, KeshPins, Smart NFC e SDK M2M
+  description: |
+    Documentação oficial da API REST (`v1`) do **KeshVoucher** — Moeda Virtual Kesh (`1 Kesh = 1 MT`), desenvolvida e licenciada exclusivamente para **Grupo FixIT, Limitada**.
+
+    ### Convenções Principais
+    - **Precisão Monetária:** Todos os montantes são processados em **centavos inteiros de 64 bits (`int64`)**, nunca `float`. Exemplo: `100.00 MT` = `10000`.
+    - **Idempotência Financeira:** Operações de mutação financeira exigem o cabeçalho `X-Idempotency-Key`.
+    - **Autenticação Portal / App / POS:** `Authorization: Bearer <access_token>` (JWT).
+    - **Autenticação Parceiros M2M (`/api/v1/sdk/*`):** Assinatura HMAC-SHA256 via `X-Kesh-Public-Key`, `X-Kesh-Timestamp` (±300s) e `X-Kesh-Signature`.
+  contact:
+    name: Grupo FixIT, Limitada
+    email: dev@grupofixit.co.mz
+
+servers:
+  - url: https://api.kesh.grupofixit.co.mz
+    description: Produção (AlmaLinux)
+  - url: http://localhost:8080
+    description: Desenvolvimento Local (Windows/Go)
+
+tags:
+  - name: Saúde & Conformidade
+    description: Estado do switch financeiro e limites AML/KYC.
+  - name: Autenticação & Perfil
+    description: Login, registo, rotação de refresh token, sessões e @username.
+  - name: Conta & KYC
+    description: Estado da conta, verificação de BI e pedidos de upgrade.
+  - name: Carteira & Cash-In / Cash-Out
+    description: Depósitos Mobile Money, conversão em KeshPin, extrato e levantamentos com IVA 16%.
+  - name: Vouchers & KeshPins
+    description: Emissão, verificação sem consumo, Split/Troco, Merge, Gift e Hot-Cancel.
+  - name: My Pocket
+    description: Gestão de KeshPins, tickets e cupões do utilizador.
+  - name: Cartão Virtual
+    description: Cartão virtual KVC, congelamento e aprovação por PIN.
+  - name: Segurança & PINs
+    description: PINs transacionais (TX, SEND, CARD), limites personalizados e preferências NFC.
+  - name: Transferências Handshake
+    description: Transferências atómicas em 2 fases e destinatários recentes.
+  - name: Smart NFC & Proximidade
+    description: Motor NFC 1:1 anti-colisão (< 5s Tap), cobranças C2C/POS e descarte instantâneo.
+  - name: Pagamento em Loja & QR
+    description: QR dinâmico 120s, Token 6D e recarga por revendedores.
+  - name: Payment Links
+    description: Links de pagamento social com checkout público.
+  - name: Contactos
+    description: Agenda rápida e favoritos.
+  - name: Carteiras de Grupo
+    description: Grupos partilhados (Família/Amigos/Trabalho) com depósito por PIN ou KeshPin.
+  - name: Garantia (Escrow P2P)
+    description: Ordens de compra e venda protegida com retenção em custódia.
+  - name: Pay Bill (Demo)
+    description: Pagamento de serviços demo (Credelec, FIPAG, TV, Recargas).
+  - name: Notificações
+    description: Caixa de entrada filtrada por categoria.
+  - name: Terminal POS & Agentes
+    description: Emissão POS, recarga direta, float de sub-agentes e códigos de depósito 6D.
+  - name: Taxas, VAS & Arcade
+    description: Cálculo de taxas, pacotes móveis, Credelec e Roda da Sorte.
+  - name: Administração & Backoffice
+    description: Reconciliação, Settlement D+1, Breakage, Maker-Checker 4-olhos e aprovação de registos.
+  - name: SDK Parceiros (M2M)
+    description: Endpoints Server-to-Server assinados com HMAC-SHA256.
+  - name: Checkout, USSD & Pagamentos
+    description: Checkout Drop-in público, gateway *777# e pagamentos C2B/SIMOrede.
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Token JWT obtido em `/api/v1/auth/login` ou `/api/v1/auth/register`.
+    KeshPublicKey:
+      type: apiKey
+      in: header
+      name: X-Kesh-Public-Key
+      description: Chave pública do parceiro (`pk_live_kesh_...`).
+    KeshTimestamp:
+      type: apiKey
+      in: header
+      name: X-Kesh-Timestamp
+      description: Unix timestamp em segundos (janela anti-replay ±300s).
+    KeshSignature:
+      type: apiKey
+      in: header
+      name: X-Kesh-Signature
+      description: HMAC-SHA256 hex de `Timestamp + "." + Method + "." + Path + "." + RawBody`.
+
+  parameters:
+    IdempotencyKey:
+      name: X-Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        example: idemp_9a8b7c6d5e4f
+      description: Chave única de idempotência para evitar duplicação financeira.
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: string
+          example: descrição legível do erro
+        code:
+          type: string
+          example: VALIDATION_ERROR
+
+paths:
+  /health:
+    get:
+      tags: [Saúde & Conformidade]
+      summary: Verifica o estado da API, PostgreSQL e Redis
+      responses:
+        '200':
+          description: Sistema operacional
+          content:
+            application/json:
+              example:
+                status: healthy
+                system: KeshVoucher Mozambique
+                version: 2.0.0-production-ready
+
+  /api/v1/compliance/tiers:
+    get:
+      tags: [Saúde & Conformidade]
+      summary: Limites AML/KYC por tier e aviso anti-phishing
+      responses:
+        '200':
+          description: Lista de tiers e limites em centavos
+          content:
+            application/json:
+              example:
+                tiers:
+                  - tier: TIER_0
+                    max_tx_cents: 250000
+                    max_daily_cents: 500000
+                    max_monthly_cents: 1500000
+                anti_phishing_notice: O KeshPin equivale a dinheiro vivo. Nunca partilhe o código com terceiros.
+
+  # ==================== AUTENTICAÇÃO & PERFIL ====================
+  /api/v1/auth/login:
+    post:
+      tags: [Autenticação & Perfil]
+      summary: Login via username, email, telefone ou kesh_id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier, password]
+              properties:
+                identifier: { type: string, example: carlos }
+                password: { type: string, format: password, example: User@1234 }
+      responses:
+        '200':
+          description: Autenticação bem-sucedida com JWT e Refresh Token
+
+  /api/v1/auth/register:
+    post:
+      tags: [Autenticação & Perfil]
+      summary: Registo de novo utilizador com criação automática de carteira
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [full_name, phone_number, password]
+              properties:
+                full_name: { type: string, example: Carlos Matsinhe }
+                username: { type: string, example: carlos_mz }
+                email: { type: string, format: email }
+                phone_number: { type: string, example: "+258841234567" }
+                password: { type: string, format: password, minLength: 8 }
+                pin: { type: string, example: "1234", description: "PIN de 4 dígitos opcional no registo" }
+                role: { type: string, enum: [CONSUMER, MERCHANT_ADMIN, AGENT_POS], default: CONSUMER }
+      responses:
+        '201':
+          description: Utilizador registado e autenticado
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Autenticação & Perfil]
+      summary: Rotação de Refresh Token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        '200':
+          description: Novo par de tokens emitido
+
+  /api/v1/auth/ussd-activate:
+    post:
+      tags: [Autenticação & Perfil]
+      summary: Ativar acesso web de conta criada via USSD *777#
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier, ussd_pin, new_password]
+              properties:
+                identifier: { type: string, example: "+258841234567" }
+                ussd_pin: { type: string, example: "1234" }
+                new_password: { type: string, minLength: 8 }
+      responses:
+        '200':
+          description: Acesso web ativado
+
+  /api/v1/auth/me:
+    get:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Dados do utilizador autenticado e saldo da carteira
+      responses:
+        '200':
+          description: Perfil resumido e saldo em centavos
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Revoga a sessão atual
+      responses:
+        '200':
+          description: Sessão encerrada
+
+  /api/v1/auth/sessions:
+    get:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Lista sessões ativas do utilizador
+      responses:
+        '200':
+          description: Lista de sessões
+
+  /api/v1/auth/sessions/{id}:
+    delete:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Revoga uma sessão específica
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Sessão revogada
+
+  /api/v1/auth/audit-logs:
+    get:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Histórico imutável de acessos e eventos de segurança
+      responses:
+        '200':
+          description: Lista de logs de auditoria
+
+  /api/v1/auth/profile:
+    get:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Perfil completo (KYC, carteira, segurança)
+      responses:
+        '200':
+          description: Dados do perfil
+    put:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Atualiza email, telefone (+258) e data de nascimento
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string }
+                phone_number: { type: string }
+                birth_date: { type: string }
+      responses:
+        '200':
+          description: Perfil atualizado
+
+  /api/v1/auth/username:
+    put:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Escolha única (1x) de @username personalizado
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username]
+              properties:
+                username: { type: string, example: carlos_mz }
+      responses:
+        '200':
+          description: Username definido
+
+  /api/v1/auth/change-password:
+    post:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Altera palavra-passe (exige old_password)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [old_password, new_password]
+              properties:
+                old_password: { type: string }
+                new_password: { type: string }
+      responses:
+        '200':
+          description: Palavra-passe alterada
+
+  /api/v1/auth/set-ussd-pin:
+    post:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Define ou atualiza PIN USSD de 4 dígitos
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin: { type: string, example: "1234" }
+      responses:
+        '200':
+          description: PIN USSD configurado
+
+  /api/v1/auth/toggle-mfa:
+    post:
+      tags: [Autenticação & Perfil]
+      security: [{ BearerAuth: [] }]
+      summary: Ativa ou desativa 2FA/MFA
+      responses:
+        '200':
+          description: Estado de MFA atualizado
+
+  # ==================== CONTA & KYC ====================
+  /api/v1/account/status:
+    get:
+      tags: [Conta & KYC]
+      security: [{ BearerAuth: [] }]
+      summary: Tipo de conta e selo de verificação KYC
+      responses:
+        '200':
+          description: Estado da conta
+
+  /api/v1/account/verify-kyc:
+    post:
+      tags: [Conta & KYC]
+      security: [{ BearerAuth: [] }]
+      summary: Submete BI e data de nascimento para verificação KYC
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bi_number, birth_date]
+              properties:
+                bi_number: { type: string, example: 110100482910A }
+                birth_date: { type: string, example: 11/08/1995 }
+      responses:
+        '200':
+          description: KYC submetido/verificado
+
+  /api/v1/account/upgrade-request:
+    post:
+      tags: [Conta & KYC]
+      security: [{ BearerAuth: [] }]
+      summary: Solicita upgrade para PRO, BUSINESS ou VERIFIED_BUSINESS
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target_type: { type: string, enum: [PRO, BUSINESS, VERIFIED_BUSINESS] }
+      responses:
+        '200':
+          description: Pedido de upgrade registado
+
+  # ==================== CARTEIRA & CASH-IN / CASH-OUT ====================
+  /api/v1/wallet/convert-to-pin:
+    post:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Converte saldo da carteira num KeshPin de 16 dígitos
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_cents]
+              properties:
+                amount_cents: { type: integer, format: int64, example: 25000 }
+                recipient_phone: { type: string, example: "841234567" }
+                is_private: { type: boolean, default: false }
+      responses:
+        '201':
+          description: KeshPin emitido com sucesso
+
+  /api/v1/wallet/topup/voucher:
+    post:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Deposita saldo de um KeshPin na carteira
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin: { type: string, example: "4912-8834-1029-7745" }
+      responses:
+        '200':
+          description: KeshPin depositado na carteira
+
+  /api/v1/wallet/topup/initiate:
+    post:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Inicia Cash-In via MPESA, EMOLA, MKESH ou SIMOREDE
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, source_phone, amount_cents]
+              properties:
+                provider: { type: string, enum: [MPESA, EMOLA, MKESH, SIMOREDE] }
+                source_phone: { type: string, example: "841234567" }
+                amount_cents: { type: integer, format: int64, example: 50000 }
+      responses:
+        '201':
+          description: Pedido de depósito criado
+
+  /api/v1/wallet/topup/{id}/confirm:
+    post:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      summary: Confirma ordem de top-up pendente
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Depósito confirmado e creditado
+
+  /api/v1/wallet/topups:
+    get:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      summary: Histórico de ordens de carregamento
+      responses:
+        '200':
+          description: Lista de ordens Cash-In
+
+  /api/v1/wallet/transactions:
+    get:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      summary: Extrato resumido da carteira
+      responses:
+        '200':
+          description: Movimentos recentes
+
+  /api/v1/wallet/transactions/detailed:
+    get:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      summary: Extrato auditável detalhado (CREDIT/DEBIT, contraparte, fingerprint)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50 }
+      responses:
+        '200':
+          description: Lista detalhada de transações
+
+  /api/v1/wallet/transactions/{id}/tracking:
+    get:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      summary: Timeline de eventos de rastreio da transação
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Eventos de rastreio
+
+  /api/v1/wallet/cashout:
+    post:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Levantamento B2C para Mobile Money (taxa + IVA 16% incluído)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, dest_phone, amount_cents]
+              properties:
+                provider: { type: string, enum: [MPESA, EMOLA, MKESH] }
+                dest_phone: { type: string, example: "841234567" }
+                amount_cents: { type: integer, format: int64, example: 50000 }
+      responses:
+        '200':
+          description: Levantamento concluído
+
+  /api/v1/wallet/cashout/quota:
+    get:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      summary: Quota mensal de levantamentos gratuitos para contas KYC
+      responses:
+        '200':
+          description: Estado da quota mensal
+
+  /api/v1/wallet/recent-recipients:
+    get:
+      tags: [Carteira & Cash-In / Cash-Out]
+      security: [{ BearerAuth: [] }]
+      summary: Os 6 últimos destinatários pessoais (CONSUMER) para Quick Send
+      responses:
+        '200':
+          description: Lista de até 6 destinatários pessoais
+
+  # ==================== VOUCHERS & KESHPINS ====================
+  /api/v1/vouchers/{serial}:
+    get:
+      tags: [Vouchers & KeshPins]
+      summary: Consulta metadados públicos pelo número de série
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string, example: KSH-2026-48192031 }
+      responses:
+        '200':
+          description: Metadados do voucher
+
+  /api/v1/vouchers/check-status:
+    post:
+      tags: [Vouchers & KeshPins]
+      summary: Valida Luhn e estado do KeshPin sem consumir o saldo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin: { type: string, example: "4912-8834-1029-7745" }
+      responses:
+        '200':
+          description: Estado do KeshPin
+
+  /api/v1/vouchers/split-independent:
+    post:
+      tags: [Vouchers & KeshPins]
+      summary: Fracionamento (Split) gerando novo KeshPin de troco
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin, split_amount_cents]
+              properties:
+                pin: { type: string }
+                split_amount_cents: { type: integer, format: int64, example: 10000 }
+      responses:
+        '200':
+          description: Novo voucher de troco emitido
+
+  /api/v1/vouchers/issue:
+    post:
+      tags: [Vouchers & KeshPins]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Emite KeshPin a partir da carteira
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_cents]
+              properties:
+                amount_cents: { type: integer, format: int64, example: 50000 }
+      responses:
+        '201':
+          description: Voucher emitido
+
+  /api/v1/vouchers/gift:
+    post:
+      tags: [Vouchers & KeshPins]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Emite Gift Voucher com PIN, link direto (?redeem_pin=) e URL WhatsApp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_cents]
+              properties:
+                amount_cents: { type: integer, format: int64, example: 50000 }
+                recipient_name: { type: string, example: Maria Teste }
+                recipient_phone: { type: string, example: "841234567" }
+                message: { type: string, example: Parabéns! }
+                expires_in_days: { type: integer, default: 180 }
+                base_origin: { type: string, example: https://kesh.grupofixit.co.mz }
+      responses:
+        '201':
+          description: Gift Voucher emitido com pin, redeem_url e whatsapp_url
+
+  /api/v1/vouchers/redeem:
+    post:
+      tags: [Vouchers & KeshPins]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Resgata KeshPin (total ou parcial com Split/Troco)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin: { type: string }
+                amount_cents: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: Resgate concluído
+
+  /api/v1/vouchers/merge:
+    post:
+      tags: [Vouchers & KeshPins]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Combina 2 a 10 KeshPins na carteira ou num único PIN
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pins]
+              properties:
+                pins:
+                  type: array
+                  items: { type: string }
+                  minItems: 2
+                  maxItems: 10
+                credit_to_wallet: { type: boolean, default: true }
+      responses:
+        '200':
+          description: Vouchers combinados
+
+  /api/v1/vouchers/cancel:
+    post:
+      tags: [Vouchers & KeshPins]
+      security: [{ BearerAuth: [] }]
+      summary: Hot-Cancel com estorno à carteira emissora
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [serial_number]
+              properties:
+                serial_number: { type: string }
+      responses:
+        '200':
+          description: Voucher cancelado
+
+  /api/v1/vouchers/{serial}/freeze:
+    post:
+      tags: [Vouchers & KeshPins]
+      security: [{ BearerAuth: [] }]
+      summary: Congela voucher por segurança (SUPER_ADMIN)
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Voucher congelado
+
+  /api/v1/vouchers/{serial}/unfreeze:
+    post:
+      tags: [Vouchers & KeshPins]
+      security: [{ BearerAuth: [] }]
+      summary: Descongela voucher (SUPER_ADMIN)
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Voucher descongelado
+
+  /api/v1/vouchers/issue-locked:
+    post:
+      tags: [Vouchers & KeshPins]
+      security: [{ BearerAuth: [] }]
+      summary: Emite voucher restrito a um comerciante ou categoria
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_cents]
+              properties:
+                amount_cents: { type: integer, format: int64 }
+                locked_merchant_id: { type: string }
+                allowed_category: { type: string }
+      responses:
+        '201':
+          description: Voucher restrito emitido
+
+  # ==================== MY POCKET ====================
+  /api/v1/vouchers/pocket:
+    get:
+      tags: [My Pocket]
+      security: [{ BearerAuth: [] }]
+      summary: Lista vouchers, tickets e cupões agrupados em active, used e expired
+      responses:
+        '200':
+          description: Conteúdo do My Pocket
+
+  /api/v1/vouchers/{serial}/mark-used:
+    post:
+      tags: [My Pocket]
+      security: [{ BearerAuth: [] }]
+      summary: Marca EVENT_TICKET ou COUPON como utilizado
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Ticket marcado como usado
+
+  /api/v1/vouchers/{serial}/hot-cancel-request:
+    post:
+      tags: [My Pocket]
+      security: [{ BearerAuth: [] }]
+      summary: Solicita bloqueio de KeshPin perdido via Maker-Checker
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Pedido enviado
+
+  # ==================== CARTÃO VIRTUAL ====================
+  /api/v1/card/me:
+    get:
+      tags: [Cartão Virtual]
+      security: [{ BearerAuth: [] }]
+      summary: Consulta Cartão Virtual e estado de KYC
+      responses:
+        '200':
+          description: Estado do cartão
+
+  /api/v1/card/request:
+    post:
+      tags: [Cartão Virtual]
+      security: [{ BearerAuth: [] }]
+      summary: Emite o Cartão Virtual (exige KYC completo)
+      responses:
+        '201':
+          description: Cartão emitido
+
+  /api/v1/card/toggle-freeze:
+    post:
+      tags: [Cartão Virtual]
+      security: [{ BearerAuth: [] }]
+      summary: Congela ou reativa o Cartão Virtual
+      responses:
+        '200':
+          description: Estado atualizado
+
+  /api/v1/card/nearby-nfc:
+    get:
+      tags: [Cartão Virtual]
+      security: [{ BearerAuth: [] }]
+      summary: Lista cartões NFC ativos próximos (com máscara em pessoas)
+      responses:
+        '200':
+          description: Lista de cartões
+
+  /api/v1/card/request-payment:
+    post:
+      tags: [Cartão Virtual]
+      security: [{ BearerAuth: [] }]
+      summary: Envia pedido de pagamento por número do cartão ou código KVC-XXXXXXXX
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [card_identifier, amount_cents]
+              properties:
+                card_identifier: { type: string, example: KVC-48291034 }
+                amount_cents: { type: integer, format: int64, example: 15000 }
+                purpose: { type: string, example: Compra no Balcão }
+      responses:
+        '201':
+          description: Pedido enviado para aprovação
+
+  /api/v1/card/approvals/pending:
+    get:
+      tags: [Cartão Virtual]
+      security: [{ BearerAuth: [] }]
+      summary: Lista pedidos pendentes para aprovação do titular
+      responses:
+        '200':
+          description: Lista de pedidos pendentes
+
+  /api/v1/card/approvals/{id}/decide:
+    post:
+      tags: [Cartão Virtual]
+      security: [{ BearerAuth: [] }]
+      summary: Aprova (APPROVED, exige PIN 4 dígitos) ou recusa (DECLINED)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVED, DECLINED] }
+                pin: { type: string, example: "1234" }
+      responses:
+        '200':
+          description: Decisão processada
+
+  /api/v1/card/requests/merchant:
+    get:
+      tags: [Cartão Virtual]
+      security: [{ BearerAuth: [] }]
+      summary: Lista pedidos enviados pelo utilizador ou loja
+      responses:
+        '200':
+          description: Histórico de pedidos enviados
+
+  # ==================== SEGURANÇA & PINS ====================
+  /api/v1/security/tx-pin:
+    get:
+      tags: [Segurança & PINs]
+      security: [{ BearerAuth: [] }]
+      summary: Estado dos PINs (TX, SEND, CARD, USSD) e preferências NFC
+      responses:
+        '200':
+          description: Definições de segurança
+    post:
+      tags: [Segurança & PINs]
+      security: [{ BearerAuth: [] }]
+      summary: Define PIN de 4 dígitos e flags NFC Tap
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pin_type: { type: string, enum: [TX, SEND, CARD] }
+                pin: { type: string, example: "1234" }
+                nfc_tap_enabled: { type: boolean }
+                require_pin_on_tap: { type: boolean }
+      responses:
+        '200':
+          description: Segurança atualizada
+
+  /api/v1/security/tx-pin/verify:
+    post:
+      tags: [Segurança & PINs]
+      security: [{ BearerAuth: [] }]
+      summary: Valida um PIN transacional de 4 dígitos
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin_type, pin]
+              properties:
+                pin_type: { type: string, enum: [TX, SEND, CARD] }
+                pin: { type: string, example: "1234" }
+      responses:
+        '200':
+          description: Resultado da validação
+
+  /api/v1/security/tx-pin/limits:
+    put:
+      tags: [Segurança & PINs]
+      security: [{ BearerAuth: [] }]
+      summary: Atualiza limites e exigência de PIN (> 1.500 MT exige sempre PIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                require_pin_normal: { type: boolean }
+                require_pin_card: { type: boolean }
+                require_pin_nfc: { type: boolean }
+                limit_normal_cents: { type: integer, format: int64 }
+                limit_card_cents: { type: integer, format: int64 }
+                limit_nfc_cents: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: Limites atualizados
+
+  # ==================== TRANSFERÊNCIA HANDSHAKE ====================
+  /api/v1/handshake/transfer:
+    post:
+      tags: [Transferências Handshake]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Transferência atómica em 2 fases (@user, ID Mãe 6D, telefone ou KQR)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recipient_identifier, amount_cents]
+              properties:
+                recipient_identifier: { type: string, example: "@881920" }
+                amount_cents: { type: integer, format: int64, example: 20000 }
+                purpose: { type: string, example: Almoço }
+                channel: { type: string, default: WEB }
+                pin: { type: string }
+                is_private: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Transferência concluída com fingerprint
+
+  # ==================== SMART NFC & PROXIMIDADE ====================
+  /api/v1/proximity/tap-ready:
+    post:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      summary: Ativa sessão efémera Tap 1:1 (código 4D + QR Tap, lease 18s)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                auto_enable: { type: boolean, default: false }
+      responses:
+        '201':
+          description: Sessão Tap 4D criada
+
+  /api/v1/proximity/charge:
+    post:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      summary: Cria cobrança NFC 1:1 (C2C, Agente ou Loja) com código 4D ou target_code
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_cents]
+              properties:
+                amount_cents: { type: integer, format: int64, example: 15000 }
+                purpose: { type: string, example: Pagamento Balcão }
+                target_code: { type: string, description: "Código 4D do cliente (opcional para emparelhar direto)" }
+      responses:
+        '201':
+          description: Cobrança criada
+
+  /api/v1/proximity/claim:
+    post:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      summary: Emparelha atomicamente 1:1 uma cobrança aberta via código 4D / QR Tap
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string, example: "4821" }
+      responses:
+        '200':
+          description: Sessão emparelhada para pagamento
+
+  /api/v1/proximity/charges:
+    get:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      summary: Lista exclusivamente cobranças emparelhadas 1:1 com a carteira do utilizador
+      parameters:
+        - name: hb_session
+          in: query
+          schema: { type: string }
+          description: ID da sessão Tap ativa para renovar heartbeat (lease 18s)
+      responses:
+        '200':
+          description: Cobranças pendentes isoladas 1:1
+
+  /api/v1/proximity/charges/{id}/accept:
+    post:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Confirma pagamento NFC com PIN de 4 dígitos
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pin]
+              properties:
+                pin: { type: string, example: "1234" }
+      responses:
+        '200':
+          description: Pagamento NFC liquidado
+
+  /api/v1/proximity/charges/{id}/reject:
+    post:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      summary: Recusa cobrança NFC e notifica quem cobrou
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Cobrança recusada
+
+  /api/v1/proximity/receive:
+    post:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      summary: Abre sessão de receção NFC com valor aberto
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount_cents: { type: integer, format: int64, default: 0 }
+                purpose: { type: string }
+      responses:
+        '201':
+          description: Sessão criada
+
+  /api/v1/proximity/receive/active:
+    get:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      summary: Devolve sessão RECEIVE ativa do utilizador
+      responses:
+        '200':
+          description: Sessão ativa ou nula
+
+  /api/v1/proximity/sessions/{id}:
+    get:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      summary: Estado ao vivo da sessão NFC (aceita ?hb=1 para heartbeat)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: hb
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Estado da sessão
+
+  /api/v1/proximity/sessions/{id}/cancel:
+    post:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      summary: Descarta instantaneamente uma sessão NFC ativa
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Sessão cancelada
+
+  /api/v1/proximity/cancel-all:
+    post:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      summary: Cancela todas as sessões NFC pendentes do utilizador
+      responses:
+        '200':
+          description: Sessões canceladas
+
+  /api/v1/proximity/send:
+    post:
+      tags: [Smart NFC & Proximidade]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Envia pagamento para uma sessão NFC RECEIVE/CARD_TAP
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [receiver_session_id, amount_cents]
+              properties:
+                receiver_session_id: { type: string }
+                amount_cents: { type: integer, format: int64 }
+                purpose: { type: string }
+                pin: { type: string }
+      responses:
+        '200':
+          description: Pagamento enviado
+
+  # ==================== PAGAMENTO EM LOJA & QR ====================
+  /api/v1/users/me/payment-qr:
+    get:
+      tags: [Pagamento em Loja & QR]
+      security: [{ BearerAuth: [] }]
+      summary: Gera token de QR dinâmico KQR-... válido por 120 segundos
+      responses:
+        '200':
+          description: Token e payload do QR dinâmico
+
+  /api/v1/users/resolve-qr:
+    get:
+      tags: [Pagamento em Loja & QR]
+      security: [{ BearerAuth: [] }]
+      summary: Resolve QR dinâmico (KQR-... ou URL completa ?pay_qr=...)
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Dados do destinatário
+
+  /api/v1/store-pay/create:
+    post:
+      tags: [Pagamento em Loja & QR]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Gera Token 6D / QR a partir de WALLET ou VOUCHER (com Split)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_type, amount_cents]
+              properties:
+                source_type: { type: string, enum: [WALLET, VOUCHER] }
+                pin: { type: string }
+                amount_cents: { type: integer, format: int64 }
+                purpose: { type: string }
+      responses:
+        '201':
+          description: Token 6D criado
+
+  /api/v1/store-pay/lookup/{code}:
+    get:
+      tags: [Pagamento em Loja & QR]
+      security: [{ BearerAuth: [] }]
+      summary: Pré-verifica destinatário por @user, ID Mãe 6D, telefone ou KQR-...
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Metadados do destinatário
+
+  /api/v1/store-pay/pay-code:
+    post:
+      tags: [Pagamento em Loja & QR]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Paga diretamente por código de loja ou vendedor
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seller_code, amount_cents]
+              properties:
+                seller_code: { type: string }
+                amount_cents: { type: integer, format: int64 }
+                purpose: { type: string }
+      responses:
+        '200':
+          description: Pagamento concluído
+
+  /api/v1/store-pay/{code}:
+    get:
+      tags: [Pagamento em Loja & QR]
+      security: [{ BearerAuth: [] }]
+      summary: Consulta estado ao vivo do Token 6D
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Estado do Token 6D
+
+  /api/v1/store-pay/{code}/cancel:
+    post:
+      tags: [Pagamento em Loja & QR]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Cancela Token 6D pendente e devolve 100% do saldo
+      responses:
+        '200':
+          description: Token cancelado
+
+  /api/v1/store-pay/consume:
+    post:
+      tags: [Pagamento em Loja & QR]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Loja valida e recebe o Token 6D (MERCHANT_ADMIN, AGENT_POS, SUPER_ADMIN)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token_code]
+              properties:
+                token_code: { type: string, example: "492817" }
+      responses:
+        '200':
+          description: Pagamento liquidado na loja
+
+  /api/v1/store-pay/recent:
+    get:
+      tags: [Pagamento em Loja & QR]
+      security: [{ BearerAuth: [] }]
+      summary: Últimos tokens consumidos pela loja
+      responses:
+        '200':
+          description: Lista de tokens recentes
+
+  /api/v1/merchant/topup:
+    post:
+      tags: [Pagamento em Loja & QR]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Recarga direta de clientes, agentes ou outras lojas
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [recipient_identifier, amount_cents]
+              properties:
+                recipient_identifier: { type: string }
+                amount_cents: { type: integer, format: int64 }
+                purpose: { type: string }
+      responses:
+        '200':
+          description: Recarga efetuada
+
+  # ==================== PAYMENT LINKS ====================
+  /api/v1/payment-links:
+    post:
+      tags: [Payment Links]
+      security: [{ BearerAuth: [] }]
+      summary: Cria link de pagamento (/pay/{slug})
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, amount_cents]
+              properties:
+                title: { type: string, example: "Fatura #1042" }
+                description: { type: string }
+                amount_cents: { type: integer, format: int64, example: 150000 }
+                expires_hours: { type: integer, default: 24 }
+      responses:
+        '201':
+          description: Payment Link criado
+
+  /api/v1/payment-links/{slug}:
+    get:
+      tags: [Payment Links]
+      summary: Consulta detalhes do link de pagamento (Pública)
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Detalhes do checkout
+
+  /api/v1/payment-links/{slug}/pay:
+    post:
+      tags: [Payment Links]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Paga o link com a carteira Kesh
+      responses:
+        '200':
+          description: Link pago
+
+  # ==================== CONTACTOS ====================
+  /api/v1/contacts:
+    get:
+      tags: [Contactos]
+      security: [{ BearerAuth: [] }]
+      summary: Lista contactos do utilizador (favoritos primeiro)
+      responses:
+        '200':
+          description: Lista de contactos
+    post:
+      tags: [Contactos]
+      security: [{ BearerAuth: [] }]
+      summary: Adiciona contacto por @username, telefone 9D ou ID Mãe 6D
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [identifier]
+              properties:
+                identifier: { type: string, example: "@carlos" }
+                display_name: { type: string, example: Carlos }
+      responses:
+        '201':
+          description: Contacto adicionado
+
+  /api/v1/contacts/{id}/favorite:
+    post:
+      tags: [Contactos]
+      security: [{ BearerAuth: [] }]
+      summary: Alterna favorito ★
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Favorito atualizado
+
+  /api/v1/contacts/{id}:
+    delete:
+      tags: [Contactos]
+      security: [{ BearerAuth: [] }]
+      summary: Remove contacto
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Contacto removido
+
+  # ==================== CARTEIRAS DE GRUPO ====================
+  /api/v1/groups:
+    get:
+      tags: [Carteiras de Grupo]
+      security: [{ BearerAuth: [] }]
+      summary: Lista grupos do utilizador
+      responses:
+        '200':
+          description: Lista de grupos
+    post:
+      tags: [Carteiras de Grupo]
+      security: [{ BearerAuth: [] }]
+      summary: Cria carteira de grupo (FAMILY, FRIENDS, WORK)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, group_type, withdraw_rule]
+              properties:
+                name: { type: string, example: Família Matsinhe }
+                group_type: { type: string, enum: [FAMILY, FRIENDS, WORK] }
+                withdraw_rule: { type: string, enum: [ALL, OWNER, APPROVAL_REQUIRED] }
+      responses:
+        '201':
+          description: Grupo criado
+
+  /api/v1/groups/join:
+    post:
+      tags: [Carteiras de Grupo]
+      security: [{ BearerAuth: [] }]
+      summary: Entra num grupo por código de convite
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [invite_code]
+              properties:
+                invite_code: { type: string, example: GRP-XXXXXX }
+      responses:
+        '200':
+          description: Adesão concluída
+
+  /api/v1/groups/{id}:
+    get:
+      tags: [Carteiras de Grupo]
+      security: [{ BearerAuth: [] }]
+      summary: Detalhe do grupo, saldo, membros e pedidos de levantamento
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Detalhes do grupo
+
+  /api/v1/groups/{id}/deposit:
+    post:
+      tags: [Carteiras de Grupo]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Deposita na carteira do grupo (exige PIN 4D; suporta for_member_user_id)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_cents, pin]
+              properties:
+                amount_cents: { type: integer, format: int64, example: 50000 }
+                purpose: { type: string }
+                pin: { type: string, example: "1234" }
+                for_member_user_id: { type: string }
+      responses:
+        '200':
+          description: Depósito no grupo concluído
+
+  /api/v1/groups/{id}/deposit-voucher:
+    post:
+      tags: [Carteiras de Grupo]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Deposita no grupo usando KeshPin 16D (com suporte a Split/Troco)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kesh_pin]
+              properties:
+                kesh_pin: { type: string }
+                amount_cents: { type: integer, format: int64 }
+                purpose: { type: string }
+                for_member_user_id: { type: string }
+      responses:
+        '200':
+          description: Depósito por KeshPin concluído
+
+  /api/v1/groups/{id}/withdraw:
+    post:
+      tags: [Carteiras de Grupo]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Levanta ou cria pedido de aprovação de levantamento
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_cents]
+              properties:
+                amount_cents: { type: integer, format: int64 }
+                purpose: { type: string }
+      responses:
+        '200':
+          description: Levantamento executado ou pedido criado
+
+  /api/v1/groups/requests/{reqId}/decide:
+    post:
+      tags: [Carteiras de Grupo]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: reqId
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Aprova (APPROVED) ou recusa (DECLINED) levantamento de grupo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVED, DECLINED] }
+      responses:
+        '200':
+          description: Pedido decidido
+
+  # ==================== GARANTIA (ESCROW P2P) ====================
+  /api/v1/escrows:
+    get:
+      tags: [Garantia (Escrow P2P)]
+      security: [{ BearerAuth: [] }]
+      summary: Lista ordens de Garantia onde o utilizador é comprador ou vendedor
+      responses:
+        '200':
+          description: Lista de ordens
+    post:
+      tags: [Garantia (Escrow P2P)]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Cria e financia ordem de Garantia retendo fundos em custódia
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seller_identifier, title, amount_cents, pin]
+              properties:
+                seller_identifier: { type: string, example: "@881920" }
+                title: { type: string, example: Portátil Dell }
+                conditions: { type: string, example: Entrega em Maputo }
+                amount_cents: { type: integer, format: int64, example: 250000 }
+                pin: { type: string, example: "1234" }
+      responses:
+        '201':
+          description: Garantia criada
+
+  /api/v1/escrows/{id}/release:
+    post:
+      tags: [Garantia (Escrow P2P)]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Comprador confirma entrega e liberta fundos ao vendedor
+      responses:
+        '200':
+          description: Fundos libertados
+
+  /api/v1/escrows/{id}/dispute:
+    post:
+      tags: [Garantia (Escrow P2P)]
+      security: [{ BearerAuth: [] }]
+      summary: Abre disputa formal encaminhada ao Maker-Checker
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string }
+      responses:
+        '200':
+          description: Disputa registada
+
+  /api/v1/escrows/{id}/refund:
+    post:
+      tags: [Garantia (Escrow P2P)]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Devolve fundos ao comprador
+      responses:
+        '200':
+          description: Fundos devolvidos
+
+  # ==================== PAY BILL (DEMO) ====================
+  /api/v1/bills/providers:
+    get:
+      tags: [Pay Bill (Demo)]
+      summary: Lista os 8 fornecedores demo de Moçambique (Pública)
+      responses:
+        '200':
+          description: Lista de fornecedores
+
+  /api/v1/bills/lookup:
+    post:
+      tags: [Pay Bill (Demo)]
+      security: [{ BearerAuth: [] }]
+      summary: Valida contador, contrato ou número em modo demo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider_code, account_number]
+              properties:
+                provider_code: { type: string, example: EDM_CREDELEC }
+                account_number: { type: string, example: "14253647586" }
+      responses:
+        '200':
+          description: Dados do titular em modo demo
+
+  /api/v1/bills/pay:
+    post:
+      tags: [Pay Bill (Demo)]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Paga serviço demo e emite token/recibo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider_code, account_number, amount_cents]
+              properties:
+                provider_code: { type: string, example: EDM_CREDELEC }
+                account_number: { type: string, example: "14253647586" }
+                amount_cents: { type: integer, format: int64, example: 25000 }
+                pin: { type: string }
+      responses:
+        '200':
+          description: Recibo emitido
+
+  # ==================== NOTIFICAÇÕES ====================
+  /api/v1/notifications:
+    get:
+      tags: [Notificações]
+      security: [{ BearerAuth: [] }]
+      summary: Lista notificações com filtro por categoria
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 30 }
+        - name: category
+          in: query
+          schema: { type: string, enum: [ALL, TRANSACTION, SECURITY, PROMO] }
+      responses:
+        '200':
+          description: Lista de notificações e unread_count
+
+  /api/v1/notifications/{id}/read:
+    post:
+      tags: [Notificações]
+      security: [{ BearerAuth: [] }]
+      summary: Marca uma notificação como lida
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Marcada como lida
+
+  /api/v1/notifications/read-all:
+    post:
+      tags: [Notificações]
+      security: [{ BearerAuth: [] }]
+      summary: Marca todas as notificações como lidas
+      responses:
+        '200':
+          description: Todas marcadas como lidas
+
+  # ==================== TERMINAL POS & AGENTES ====================
+  /api/v1/pos/float:
+    get:
+      tags: [Terminal POS & Agentes]
+      summary: Consulta saldo de float do terminal POS
+      responses:
+        '200':
+          description: Float atual
+
+  /api/v1/pos/issue:
+    post:
+      tags: [Terminal POS & Agentes]
+      security: [{ BearerAuth: [] }]
+      summary: Emite talão KeshPin de 16 dígitos debitando o float
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount_cents]
+              properties:
+                amount_cents: { type: integer, format: int64 }
+                buyer_phone: { type: string }
+      responses:
+        '201':
+          description: Talão emitido
+
+  /api/v1/pos/direct-topup:
+    post:
+      tags: [Terminal POS & Agentes]
+      security: [{ BearerAuth: [] }]
+      summary: Recarga direta na carteira de cliente por ID Mãe ou telefone
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customer_identifier, amount_cents]
+              properties:
+                customer_identifier: { type: string }
+                amount_cents: { type: integer, format: int64 }
+      responses:
+        '200':
+          description: Recarga direta concluída
+
+  /api/v1/pos/void:
+    post:
+      tags: [Terminal POS & Agentes]
+      security: [{ BearerAuth: [] }]
+      summary: Anula emissão de erro POS (janela de 30 min)
+      responses:
+        '200':
+          description: Emissão anulada
+
+  /api/v1/pos/reprint/{serial}:
+    get:
+      tags: [Terminal POS & Agentes]
+      security: [{ BearerAuth: [] }]
+      summary: Reimpressão auditada de talão sem gerar novo PIN
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Dados do talão
+
+  /api/v1/agent/sub-agents/float-transfer:
+    post:
+      tags: [Terminal POS & Agentes]
+      security: [{ BearerAuth: [] }]
+      summary: Transfere float de Master-Agente para Sub-Agente com comissão em bps
+      responses:
+        '200':
+          description: Float transferido
+
+  /api/v1/deposit-codes/create:
+    post:
+      tags: [Terminal POS & Agentes]
+      summary: Cria código temporário de 6 dígitos (1h) para depósito assistido
+      responses:
+        '201':
+          description: Código criado
+
+  /api/v1/deposit-codes/{code}:
+    get:
+      tags: [Terminal POS & Agentes]
+      summary: Consulta dados do código de depósito
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Detalhes do código
+
+  /api/v1/deposit-codes/fulfill:
+    post:
+      tags: [Terminal POS & Agentes]
+      security: [{ BearerAuth: [] }]
+      summary: Agente liquida o código de depósito
+      responses:
+        '200':
+          description: Depósito liquidado
+
+  # ==================== TAXAS, VAS & ARCADE ====================
+  /api/v1/fees:
+    get:
+      tags: [Taxas, VAS & Arcade]
+      summary: Lista taxas ativas (MPESA, EMOLA, MKESH, SIMOREDE)
+      responses:
+        '200':
+          description: Tabela de taxas
+
+  /api/v1/fees/{provider}:
+    put:
+      tags: [Taxas, VAS & Arcade]
+      security: [{ BearerAuth: [] }]
+      summary: Atualiza taxa de uma operadora (SUPER_ADMIN)
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Taxa atualizada
+
+  /api/v1/fees/calculate:
+    post:
+      tags: [Taxas, VAS & Arcade]
+      summary: Simula taxa inteira em centavos
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, amount_cents]
+              properties:
+                provider: { type: string, example: MPESA }
+                amount_cents: { type: integer, format: int64, example: 10000 }
+      responses:
+        '200':
+          description: Cálculo de taxa
+
+  /api/v1/vas/bundles:
+    get:
+      tags: [Taxas, VAS & Arcade]
+      summary: Lista pacotes móveis (Vodacom, Movitel, Tmcel)
+      responses:
+        '200':
+          description: Catálogo de pacotes
+
+  /api/v1/vas/bundles/purchase:
+    post:
+      tags: [Taxas, VAS & Arcade]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Compra pacote usando KeshPin
+      responses:
+        '200':
+          description: Pacote ativado
+
+  /api/v1/vas/credelec/quote:
+    post:
+      tags: [Taxas, VAS & Arcade]
+      summary: Simula compra Credelec EDM
+      responses:
+        '200':
+          description: Cotação Credelec
+
+  /api/v1/vas/giftcards:
+    get:
+      tags: [Taxas, VAS & Arcade]
+      summary: Catálogo de Gift Cards
+      responses:
+        '200':
+          description: Lista de Gift Cards
+
+  /api/v1/arcade/status:
+    get:
+      tags: [Taxas, VAS & Arcade]
+      summary: Spins diários e acumulados do Kesh Arcade
+      parameters:
+        - name: phone
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Estado do Arcade
+
+  /api/v1/arcade/prizes:
+    get:
+      tags: [Taxas, VAS & Arcade]
+      summary: Lista dos 6 prémios da Roda da Sorte
+      responses:
+        '200':
+          description: Prémios
+    put:
+      tags: [Taxas, VAS & Arcade]
+      security: [{ BearerAuth: [] }]
+      summary: Atualiza prémios da Roda da Sorte (SUPER_ADMIN)
+      responses:
+        '200':
+          description: Prémios atualizados
+
+  /api/v1/arcade/spin:
+    post:
+      tags: [Taxas, VAS & Arcade]
+      summary: Executa um spin na Roda da Sorte
+      responses:
+        '200':
+          description: Resultado do spin
+
+  /api/v1/arcade/quiz:
+    get:
+      tags: [Taxas, VAS & Arcade]
+      summary: Perguntas do Quiz Educativo Kesh
+      responses:
+        '200':
+          description: Perguntas do quiz
+
+  # ==================== ADMINISTRAÇÃO & BACKOFFICE ====================
+  /api/v1/admin/dashboard:
+    get:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Métricas executivas (Escrow, Vouchers, Volume)
+      responses:
+        '200':
+          description: Métricas
+
+  /api/v1/admin/transactions:
+    get:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Livro-razão global (ledger_transactions)
+      responses:
+        '200':
+          description: Transações globais
+
+  /api/v1/admin/reconciliation:
+    get:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Balanço SYSTEM_ESCROW vs Vouchers Ativos vs SYSTEM_REVENUE
+      responses:
+        '200':
+          description: Relatório de conciliação
+
+  /api/v1/admin/settlement/run:
+    post:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Executa liquidação D+1 em settlement_batches (SUPER_ADMIN)
+      responses:
+        '200':
+          description: Liquidação executada
+
+  /api/v1/admin/settlements:
+    get:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Lista lotes de liquidação D+1
+      responses:
+        '200':
+          description: Lotes de liquidação
+
+  /api/v1/admin/breakage/recognize:
+    post:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Reconhece receita de vouchers expirados (BREAKAGE_REVENUE)
+      responses:
+        '200':
+          description: Breakage apurado
+
+  /api/v1/admin/approvals:
+    get:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Lista pedidos Maker-Checker (4-olhos)
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, default: PENDING }
+      responses:
+        '200':
+          description: Lista de pedidos
+    post:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Cria pedido Maker-Checker
+      responses:
+        '201':
+          description: Pedido criado
+
+  /api/v1/admin/approvals/{id}/decide:
+    post:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Aprova ou recusa pedido Maker-Checker (checker != maker)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Decisão aplicada
+
+  /api/v1/admin/registrations:
+    get:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Lista pedidos de registo (clientes, agentes, comerciantes)
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [PENDING, APPROVED, REJECTED] }
+        - name: role
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50 }
+      responses:
+        '200':
+          description: Lista de registos e contadores
+
+  /api/v1/admin/registrations/{userId}/decide:
+    post:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Aprova (APPROVED) ou recusa (REJECTED) conta (SUPER_ADMIN)
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [APPROVED, REJECTED] }
+                note: { type: string }
+      responses:
+        '200':
+          description: Registo decidido
+
+  /api/v1/admin/verifications/{userId}/approve:
+    post:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Aprova verificação oficial de conta e selo (SUPER_ADMIN)
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Conta verificada
+
+  /api/v1/admin/agents/float-topup:
+    post:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      summary: Carrega float de um agente (SUPER_ADMIN)
+      responses:
+        '200':
+          description: Float carregado
+
+  /api/v1/admin/batches/issue:
+    post:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Emissão em lote até 500 vouchers (CSV AES-256-GCM)
+      responses:
+        '201':
+          description: Lote emitido
+
+  /api/v1/admin/webhooks/dlq:
+    get:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Lista webhooks em Dead-Letter Queue
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50 }
+      responses:
+        '200':
+          description: Webhooks na DLQ
+
+  /api/v1/admin/webhooks/{id}/replay:
+    post:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Reagenda entrega de webhook falhado (SUPER_ADMIN)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Webhook reagendado
+
+  /api/v1/admin/vouchers/expiring:
+    get:
+      tags: [Administração & Backoffice]
+      security: [{ BearerAuth: [] }]
+      summary: Lista vouchers ativos prestes a expirar
+      parameters:
+        - name: days_ahead
+          in: query
+          schema: { type: integer, default: 7 }
+      responses:
+        '200':
+          description: Vouchers a expirar
+
+  # ==================== SDK PARCEIROS M2M ====================
+  /api/v1/sdk/checkout/sessions:
+    post:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Cria sessão Drop-in de checkout (escopo voucher:redeem)
+      responses:
+        '201':
+          description: Sessão criada
+
+  /api/v1/sdk/vouchers/redeem:
+    post:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Resgate direto Server-to-Server com suporte a Split/Troco
+      responses:
+        '200':
+          description: Resgate concluído
+
+  /api/v1/sdk/vouchers/refund:
+    post:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Reembolso (NEW_VOUCHER | CREDIT_CUSTOMER_WALLET)
+      responses:
+        '200':
+          description: Reembolso processado
+
+  /api/v1/sdk/vouchers/hold:
+    post:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Reserva temporária 2PC (Two-Phase Commit)
+      responses:
+        '200':
+          description: Reserva criada
+
+  /api/v1/sdk/vouchers/commit:
+    post:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Confirma reserva 2PC (hold_id)
+      responses:
+        '200':
+          description: Reserva confirmada
+
+  /api/v1/sdk/vouchers/release:
+    post:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Liberta reserva 2PC
+      responses:
+        '200':
+          description: Reserva libertada
+
+  /api/v1/sdk/vouchers/issue:
+    post:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Emite KeshPin a partir do float do parceiro (voucher:issue)
+      responses:
+        '201':
+          description: Voucher emitido
+
+  /api/v1/sdk/vouchers/batch-issue:
+    post:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Emissão em lote CSV encriptado AES-256-GCM
+      responses:
+        '201':
+          description: Lote criado
+
+  /api/v1/sdk/vouchers/batches/{id}:
+    get:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Consulta estado ou download de lote
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Estado do lote
+
+  /api/v1/sdk/payouts/voucher:
+    post:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Emite KeshPin de prémio/saque BET_PAYOUT (payout:create)
+      responses:
+        '201':
+          description: Payout emitido
+
+  /api/v1/sdk/vouchers/{serial}:
+    get:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Consulta metadados do voucher (voucher:read)
+      parameters:
+        - name: serial
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Metadados
+
+  /api/v1/sdk/wallet/balance:
+    get:
+      tags: [SDK Parceiros (M2M)]
+      security: [{ KeshPublicKey: [], KeshTimestamp: [], KeshSignature: [] }]
+      summary: Consulta saldo comercial do parceiro em centavos
+      responses:
+        '200':
+          description: Saldo em centavos
+
+  # ==================== CHECKOUT, USSD & PAGAMENTOS ====================
+  /api/v1/checkout/sessions/{token}:
+    get:
+      tags: [Checkout, USSD & Pagamentos]
+      summary: Obtém dados da sessão de pagamento público
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Dados da sessão
+
+  /api/v1/checkout/pay:
+    post:
+      tags: [Checkout, USSD & Pagamentos]
+      summary: Submete o KeshPin de 16 dígitos para liquidar a sessão
+      responses:
+        '200':
+          description: Pagamento confirmado
+
+  /api/v1/ussd/callback:
+    post:
+      tags: [Checkout, USSD & Pagamentos]
+      summary: Callback de gateway USSD (*777#) — devolve CON ou END
+      responses:
+        '200':
+          description: Resposta USSD texto plano
+
+  /api/v1/payments/c2b:
+    post:
+      tags: [Checkout, USSD & Pagamentos]
+      summary: Inicia cobrança C2B (M-Pesa / e-Mola / mKesh)
+      responses:
+        '200':
+          description: Cobrança iniciada
+
+  /api/v1/payments/reference:
+    post:
+      tags: [Checkout, USSD & Pagamentos]
+      summary: Gera referência interbancária Ponto 24 / SIMOrede
+      responses:
+        '200':
+          description: Entidade e referência geradas

@@ -849,3 +849,11 @@
   - Definidas animações `.animate-fade-in` e `.animate-slide-up` em `app/globals.css` e hierarquia estrita de `z-index` (`Sidebar z-50` < `CommandPalette z-[90]` < `Cartão Horizontal z-[95]` < `SecurityAuditModal z-[110]` < `SmartNfcModal z-[120]` < `KeshQRScannerModal z-[130]` < `PinConfirmModal z-[145]`).
   - Modais convertidos em *bottom-sheet* responsivo em mobile (`items-end sm:items-center`, `rounded-t-3xl sm:rounded-3xl`), visual hardware contactless para os 4 dígitos Tap em `SmartNfcModal.tsx`, e migração de `PinConfirmModal.tsx` + `GlobalCardApprovalModal.tsx` para `apiFetch` (com auto-refresh JWT em `401` e auto-confirmação suave ao digitar o 4.º dígito).
 - **Verificação**: `tsc --noEmit` executado em `web-portal` com `0` erros.
+
+
+## [2026-12-25] Documentação Interativa da API com Scalar & OpenAPI 3.1 (`docs/openapi.yaml`, `/api-docs`)
+- **Especificação OpenAPI 3.1 (`docs/openapi.yaml` e `web-portal/public/openapi.yaml`)**:
+  - Criado o ficheiro completo OpenAPI `3.1.0` a partir de `docs/API_DOCUMENTATION.md` cobrindo todas as 20 secções da API REST (`v1`), incluindo autenticação `BearerAuth` (JWT), assinatura HMAC-SHA256 M2M (`/api/v1/sdk/*`), `X-Idempotency-Key`, valores em `int64` centavos e endpoints recentes (Smart NFC 1:1, QR dinâmico 120s, Gift WhatsApp, My Pocket, Contactos, Grupos com PIN/KeshPin, Garantia/Escrow P2P, Pay Bill Demo e Revisão Admin de Registos).
+- **Portal Interativo Scalar (`web-portal/app/api-docs/page.tsx`, `web-portal/components/DeveloperPortal.tsx`)**:
+  - Integrado `@scalar/api-reference-react` na rota `/api-docs` (`next/dynamic` com `ssr: false` e `@scalar/api-reference-react/style.css`), botão de download direto de `/openapi.yaml` e atalho no `DeveloperPortal.tsx`.
+- **Verificações**: `tsc --noEmit` (`0` erros) e `npm run build` (`exit code 0`, rota `/api-docs` compilada com sucesso).

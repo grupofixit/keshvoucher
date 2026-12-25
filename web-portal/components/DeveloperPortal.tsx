@@ -5,6 +5,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import { API_BASE_URL } from '../lib/api';
 import {
   KeyRound,
@@ -16,6 +17,8 @@ import {
   ShieldCheck,
   Eye,
   EyeOff,
+  BookOpen,
+  ExternalLink,
 } from 'lucide-react';
 
 export const DeveloperPortal: React.FC = () => {
@@ -169,9 +172,19 @@ func redeemKesh(pin string, amountCents int64) {
     <div className="space-y-6">
       {/* Credenciais & API Keys */}
       <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
-        <div className="flex items-center space-x-2 text-emerald-600 mb-1">
-          <KeyRound className="w-5 h-5" />
-          <h3 className="font-bold text-lg text-slate-900">Credenciais da API & Assinatura Criptográfica</h3>
+        <div className="flex flex-wrap items-start justify-between gap-3 mb-1">
+          <div className="flex items-center space-x-2 text-emerald-600">
+            <KeyRound className="w-5 h-5" />
+            <h3 className="font-bold text-lg text-slate-900">Credenciais da API & Assinatura Criptográfica</h3>
+          </div>
+          <Link
+            href="/api-docs"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs font-extrabold transition shadow-sm"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Documentação Interativa (Scalar)</span>
+            <ExternalLink className="w-3 h-3" />
+          </Link>
         </div>
         <p className="text-xs text-slate-500 mb-6">
           Utilize estas chaves no servidor da sua aplicação para autenticar operações via SDK ou chamadas HTTP diretas com HMAC-SHA256.
