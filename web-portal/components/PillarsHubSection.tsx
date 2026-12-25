@@ -7,6 +7,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import { API_BASE_URL, formatMT, generateIdempotencyKey } from '../lib/api';
+import { KeshQRCode } from './qr/KeshQRCode';
 import {
   SearchCheck,
   Gift,
@@ -60,9 +61,19 @@ interface GiftVoucherResult {
   recipient_phone?: string;
   message?: string;
   expires_at?: string;
+  redeem_url?: string;
   whatsapp_url?: string;
+  whatsapp_share_url?: string;
   share_text?: string;
   status?: string;
+  voucher?: {
+    id?: string;
+    serial_number?: string;
+    pin?: string;
+    masked_pin?: string;
+    amount_cents?: number;
+    expires_at?: string;
+  };
 }
 
 interface CashOutResult {
@@ -331,6 +342,7 @@ export const PillarsHubSection: React.FC = () => {
 
     setGiftLoading(true);
     try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
       const res = await fetch(`${API_BASE_URL}/api/v1/vouchers/gift`, {
         method: 'POST',
         headers: authHeaders(true, 'gift'),
@@ -340,18 +352,37 @@ export const PillarsHubSection: React.FC = () => {
           recipient_phone: giftRecipientPhone.trim(),
           message: giftMessage.trim(),
           expires_in_days: Math.max(1, parseInt(giftExpiresDays, 10) || 180),
+          base_origin: origin,
         }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || data.message || 'Erro ao emitir Gift Voucher.');
       }
+      const nested = data.voucher || {};
+      const resolvedPin: string | undefined = data.pin || nested.pin;
+      const resolvedSerial: string | undefined = data.serial_number || nested.serial_number;
+      const resolvedMasked: string | undefined = data.masked_pin || nested.masked_pin;
+      const cleanPinDigits = resolvedPin ? String(resolvedPin).replace(/\D/g, '') : '';
+      const resolvedRedeemUrl: string | undefined =
+        data.redeem_url ||
+        (cleanPinDigits && origin
+          ? `${origin}/?redeem_pin=${encodeURIComponent(cleanPinDigits)}`
+          : undefined);
+
       const normalized: GiftVoucherResult = {
         ...data,
-        amount_cents: data.amount_cents ?? amountCents,
+        id: data.id || nested.id,
+        pin: resolvedPin,
+        masked_pin: resolvedMasked,
+        serial_number: resolvedSerial,
+        expires_at: data.expires_at || nested.expires_at,
+        amount_cents: data.amount_cents ?? nested.amount_cents ?? amountCents,
         recipient_name: data.recipient_name ?? (giftRecipientName.trim() || 'Destinatário Kesh'),
         recipient_phone: data.recipient_phone ?? giftRecipientPhone.trim(),
         message: data.message ?? giftMessage.trim(),
+        redeem_url: resolvedRedeemUrl,
+        whatsapp_url: data.whatsapp_url || data.whatsapp_share_url,
       };
       setGiftResult(normalized);
       setFeedback({ type: 'success', message: 'Gift Voucher emitido com sucesso!' });
@@ -566,17 +597,37 @@ export const PillarsHubSection: React.FC = () => {
   const checkDigits = checkPin.replace(/\D/g, '');
   const isCheckLuhnValid = checkDigits.length === 16 ? validateLuhn(checkDigits) : null;
 
-  const giftWhatsAppUrl = giftResult
-    ? giftResult.whatsapp_url ||
-      `https://wa.me/${(giftResult.recipient_phone || '').replace(/\D/g, '')}?text=${encodeURIComponent(
-        giftResult.share_text ||
-          `Olá ${giftResult.recipient_name || ''}! Recebeste um KeshVoucher Gift de ${formatMT(
-            giftResult.amount_cents || 0
-          )} MT.\n\nMensagem: "${giftResult.message || ''}"\nSérie: ${giftResult.serial_number || '-'}${
-            giftResult.pin ? `\nPIN: ${formatPinInput(giftResult.pin)}` : ''
-          }\n\nResgata no KeshVoucher (*777# ou Portal).`
-      )}`
-    : '';
+  const giftWhatsAppUrl = (() => {
+    if (!giftResult) return '';
+    let waPhone = (giftResult.recipient_phone || '').replace(/\D/g, '');
+    if (waPhone.length === 9 && /^8[2-7]/.test(waPhone)) {
+      waPhone = `258${waPhone}`;
+    }
+    const formattedPin = giftResult.pin ? formatPinInput(giftResult.pin) : '';
+    const redeemLink =
+      giftResult.redeem_url ||
+      (giftResult.pin && typeof window !== 'undefined'
+        ? `${window.location.origin}/?redeem_pin=${encodeURIComponent(
+            giftResult.pin.replace(/\D/g, '')
+          )}`
+        : '');
+    const text =
+      giftResult.share_text ||
+      [
+        `Olá ${giftResult.recipient_name || ''}! Recebeste um Presente KeshVoucher de ${formatMT(
+          giftResult.amount_cents || 0
+        )} MT.`,
+        giftResult.message ? `\nMensagem: "${giftResult.message}"` : '',
+        formattedPin ? `\nKeshPin (16 dígitos): ${formattedPin}` : '',
+        giftResult.serial_number ? `Série: ${giftResult.serial_number}` : '',
+        redeemLink
+          ? `\nResgatar agora na tua carteira Kesh:\n${redeemLink}`
+          : '\nResgata no KeshVoucher (*777# ou Portal Web).',
+      ]
+        .filter(Boolean)
+        .join('\n');
+    return `https://wa.me/${waPhone}?text=${encodeURIComponent(text)}`;
+  })();
 
   const getStatusBadgeStyle = (status?: string) => {
     const s = (status || '').toUpperCase();
@@ -976,26 +1027,62 @@ export const PillarsHubSection: React.FC = () => {
             </div>
 
             {giftResult && (
-              <div className="flex flex-wrap gap-2">
-                <a
-                  href={giftWhatsAppUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 min-w-[180px] flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-md transition"
-                >
-                  <MessageCircle className="w-4 h-4" />
-                  <span>Enviar via WhatsApp</span>
-                </a>
-                {giftResult.pin && (
-                  <button
-                    type="button"
-                    onClick={() => copyText(giftResult.pin!, 'gift-pin', 'PIN do Gift Voucher copiado.')}
-                    className="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition"
-                  >
-                    <Copy className="w-4 h-4 text-amber-400" />
-                    <span>{copiedKey === 'gift-pin' ? 'PIN Copiado!' : 'Copiar PIN'}</span>
-                  </button>
+              <div className="space-y-3">
+                {giftResult.redeem_url && (
+                  <div className="rounded-2xl bg-white border border-emerald-200/90 p-4 flex flex-col sm:flex-row items-center gap-4 shadow-sm">
+                    <KeshQRCode value={giftResult.redeem_url} size={116} />
+                    <div className="flex-1 min-w-0 space-y-2 text-center sm:text-left">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 block">
+                        Link &amp; QR de Resgate Direto
+                      </span>
+                      <p className="text-xs text-slate-600">
+                        O destinatário pode escanear o QR ou abrir o link enviado no WhatsApp para pré-preencher o KeshPin automaticamente.
+                      </p>
+                      <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+                        <input
+                          readOnly
+                          value={giftResult.redeem_url}
+                          className="flex-1 bg-transparent text-[11px] font-mono text-slate-700 outline-none truncate"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            copyText(
+                              giftResult.redeem_url!,
+                              'gift-link',
+                              'Link de resgate do Gift Voucher copiado!'
+                            )
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold shrink-0"
+                        >
+                          {copiedKey === 'gift-link' ? 'Copiado!' : 'Copiar Link'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
                 )}
+
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href={giftWhatsAppUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 min-w-[180px] flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm shadow-md transition"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>Enviar PIN + Link via WhatsApp</span>
+                  </a>
+                  {giftResult.pin && (
+                    <button
+                      type="button"
+                      onClick={() => copyText(giftResult.pin!, 'gift-pin', 'PIN do Gift Voucher copiado.')}
+                      className="flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition"
+                    >
+                      <Copy className="w-4 h-4 text-amber-400" />
+                      <span>{copiedKey === 'gift-pin' ? 'PIN Copiado!' : 'Copiar PIN'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1313,6 +1400,12 @@ export const PillarsHubSection: React.FC = () => {
                       {formatMT(latestLink.amount_cents || 0)} <span className="text-amber-300 text-base">MT</span>
                     </div>
                   </div>
+
+                  {latestLink.url && (
+                    <div className="flex justify-center py-1">
+                      <KeshQRCode value={latestLink.url} size={144} />
+                    </div>
+                  )}
 
                   <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
                     <input

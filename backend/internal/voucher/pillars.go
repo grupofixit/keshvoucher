@@ -115,22 +115,33 @@ type GiftVoucherParams struct {
 	IssuerWalletID string `json:"issuer_wallet_id"`
 	AmountCents    int64  `json:"amount_cents"`
 	SenderName     string `json:"sender_name"`
+	RecipientName  string `json:"recipient_name"`
 	RecipientPhone string `json:"recipient_phone"`
 	Message        string `json:"message"`
 	ExpiresInDays  int    `json:"expires_in_days"`
+	BaseOrigin     string `json:"base_origin"`
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
-// GiftVoucherResult devolve o voucher de oferta emitido e o link pronto para partilha no WhatsApp.
+// GiftVoucherResult devolve o voucher de oferta emitido (aninhado e achatado) e o link pronto para partilha no WhatsApp.
 type GiftVoucherResult struct {
 	Voucher          *IssuedVoucherResult `json:"voucher"`
+	ID               string               `json:"id"`
+	Pin              string               `json:"pin"`
+	MaskedPin        string               `json:"masked_pin"`
+	SerialNumber     string               `json:"serial_number"`
+	AmountCents      int64                `json:"amount_cents"`
+	ExpiresAt        time.Time            `json:"expires_at"`
 	SenderName       string               `json:"sender_name"`
+	RecipientName    string               `json:"recipient_name,omitempty"`
 	Message          string               `json:"message"`
+	RedeemURL        string               `json:"redeem_url"`
 	WhatsAppShareURL string               `json:"whatsapp_share_url"`
+	WhatsAppURL      string               `json:"whatsapp_url"`
 }
 
 // IssueGiftVoucher emite um voucher do tipo GIFT_CARD com metadados de oferta e gera URL wa.me
-// com aviso explícito de segurança Anti-Phishing.
+// com o KeshPin completo, link direto de resgate e aviso explícito de segurança Anti-Phishing.
 func (s *VoucherService) IssueGiftVoucher(ctx context.Context, p GiftVoucherParams) (*GiftVoucherResult, error) {
 	if p.AmountCents <= 0 {
 		return nil, errors.New("o valor do gift voucher deve ser superior a zero centavos")
@@ -140,12 +151,14 @@ func (s *VoucherService) IssueGiftVoucher(ctx context.Context, p GiftVoucherPara
 	if senderName == "" {
 		senderName = "Um amigo Kesh"
 	}
+	recipientName := strings.TrimSpace(p.RecipientName)
 	giftMessage := strings.TrimSpace(p.Message)
 
 	metadata := map[string]interface{}{
-		"sender_name":  senderName,
-		"gift_message": giftMessage,
-		"occasion":     "GIFT",
+		"sender_name":    senderName,
+		"recipient_name": recipientName,
+		"gift_message":   giftMessage,
+		"occasion":       "GIFT",
 	}
 
 	issued, err := s.IssueVoucher(ctx, IssueVoucherParams{
@@ -161,19 +174,33 @@ func (s *VoucherService) IssueGiftVoucher(ctx context.Context, p GiftVoucherPara
 		return nil, err
 	}
 
-	amountText := fmt.Sprintf("%d.%02d MT", issued.AmountCents/100, issued.AmountCents%100)
-	var msgBuilder strings.Builder
-	msgBuilder.WriteString(fmt.Sprintf("Olá! %s enviou-lhe um KeshVoucher de oferta no valor de %s.\n", senderName, amountText))
-	if giftMessage != "" {
-		msgBuilder.WriteString(fmt.Sprintf("Mensagem: \"%s\"\n", giftMessage))
+	baseOrigin := strings.TrimRight(strings.TrimSpace(p.BaseOrigin), "/")
+	if baseOrigin == "" {
+		baseOrigin = "https://kesh.grupofixit.co.mz"
 	}
-	msgBuilder.WriteString(fmt.Sprintf("PIN: %s\n", issued.Pin))
-	msgBuilder.WriteString(fmt.Sprintf("Serial: %s\n", issued.SerialNumber))
-	msgBuilder.WriteString(fmt.Sprintf("Validade: %s\n\n", issued.ExpiresAt.Format("02/01/2006")))
-	msgBuilder.WriteString("AVISO ANTI-PHISHING: A equipa KeshVoucher nunca pede o seu PIN por chamada ou SMS. Guarde este código em segurança e não o partilhe com desconhecidos.")
+	redeemURL := fmt.Sprintf("%s/?redeem_pin=%s", baseOrigin, url.QueryEscape(issued.Pin))
 
-	encodedText := url.QueryEscape(msgBuilder.String())
+	amountText := fmt.Sprintf("%d,%02d MT", issued.AmountCents/100, issued.AmountCents%100)
+	var msgBuilder strings.Builder
+	if recipientName != "" {
+		msgBuilder.WriteString(fmt.Sprintf("Olá %s! %s enviou-lhe um Gift KeshVoucher no valor de %s.\n", recipientName, senderName, amountText))
+	} else {
+		msgBuilder.WriteString(fmt.Sprintf("Olá! %s enviou-lhe um Gift KeshVoucher no valor de %s.\n", senderName, amountText))
+	}
+	if giftMessage != "" {
+		msgBuilder.WriteString(fmt.Sprintf("Dedicatória: \"%s\"\n", giftMessage))
+	}
+	msgBuilder.WriteString(fmt.Sprintf("\nKeshPin (16 dígitos): %s\n", issued.Pin))
+	msgBuilder.WriteString(fmt.Sprintf("Série: %s\n", issued.SerialNumber))
+	msgBuilder.WriteString(fmt.Sprintf("Validade: %s\n", issued.ExpiresAt.Format("02/01/2006")))
+	msgBuilder.WriteString(fmt.Sprintf("\nResgatar ou dividir na Carteira Kesh:\n%s\n(ou marque *777# no telemóvel)\n\n", redeemURL))
+	msgBuilder.WriteString("AVISO ANTI-PHISHING: A equipa KeshVoucher nunca pede o seu PIN por chamada ou SMS. Não partilhe este código com desconhecidos.")
+
+	encodedText := strings.ReplaceAll(url.QueryEscape(msgBuilder.String()), "+", "%20")
 	phoneDigits := pinCleanRegex.ReplaceAllString(p.RecipientPhone, "")
+	if len(phoneDigits) == 9 && strings.HasPrefix(phoneDigits, "8") {
+		phoneDigits = "258" + phoneDigits
+	}
 	var shareURL string
 	if phoneDigits != "" {
 		shareURL = fmt.Sprintf("https://wa.me/%s?text=%s", phoneDigits, encodedText)
@@ -183,9 +210,18 @@ func (s *VoucherService) IssueGiftVoucher(ctx context.Context, p GiftVoucherPara
 
 	return &GiftVoucherResult{
 		Voucher:          issued,
+		ID:               issued.ID,
+		Pin:              issued.Pin,
+		MaskedPin:        issued.MaskedPin,
+		SerialNumber:     issued.SerialNumber,
+		AmountCents:      issued.AmountCents,
+		ExpiresAt:        issued.ExpiresAt,
 		SenderName:       senderName,
+		RecipientName:    recipientName,
 		Message:          giftMessage,
+		RedeemURL:        redeemURL,
 		WhatsAppShareURL: shareURL,
+		WhatsAppURL:      shareURL,
 	}, nil
 }
 

@@ -504,7 +504,17 @@ type SellerLookupResult struct {
 // LookupSellerByCode resolve o código de uma loja, agente ou vendedor informal (estilo $cashtag do Cash App)
 // antes da confirmação do pagamento, mascarando parcialmente o telefone.
 func (s *TopupService) LookupSellerByCode(ctx context.Context, rawCode string) (*SellerLookupResult, error) {
-	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawCode), "@"))
+	trimmed := strings.TrimSpace(rawCode)
+	if strings.HasPrefix(strings.ToUpper(trimmed), "KESH_SELLER:") {
+		trimmed = strings.TrimSpace(trimmed[len("KESH_SELLER:"):])
+	}
+	if resolvedQR, isDyn, qrErr := s.tryResolveDynamicQRIdentifier(ctx, trimmed); isDyn {
+		if qrErr != nil {
+			return nil, qrErr
+		}
+		trimmed = resolvedQR
+	}
+	clean := strings.TrimSpace(strings.TrimPrefix(trimmed, "@"))
 	if clean == "" {
 		return nil, errors.New("informe o código da loja, agente, username ou telefone")
 	}

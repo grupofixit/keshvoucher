@@ -7,13 +7,15 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { CheckCircle2, X } from 'lucide-react';
 import { useAuth } from './AuthContext';
-import { API_BASE_URL, formatMT, generateIdempotencyKey } from '../lib/api';
+import { formatMT, generateIdempotencyKey } from '../lib/api';
+import { apiFetch } from '../lib/http';
 import { PinConfirmModal } from './PinConfirmModal';
 import { notifyNewCardApprovalAlert } from './GlobalCardApprovalModal';
 
-interface PendingNfcCharge {
+export interface PendingNfcCharge {
   id: string;
   session_code: string;
+  tap_code?: string;
   display_name: string;
   operator_name?: string;
   amount_cents: number;
@@ -27,11 +29,16 @@ interface PaidReceipt {
   fingerprint: string;
 }
 
+export function triggerImmediateNfcChargePopup(charge: PendingNfcCharge): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('kesh:nfc-charge-claimed', { detail: charge }));
+}
+
 /**
- * Popup global de cobrança por aproximação (estilo POS bancário com NFC).
- * Aparece sempre que um estabelecimento/agente cria uma cobrança e o utilizador tem o NFC ativo
- * (ecrã "Receber (QR / NFC)" ou Cartão Virtual aberto). Mostra estabelecimento + agente e
- * exige o PIN para aceitar; "Recusar" notifica o estabelecimento.
+ * Popup global 1-para-1 de cobrança por aproximação (C2C, B2C, C2B, B2B).
+ * Recebe APENAS cobranças emparelhadas especificamente com a carteira deste utilizador
+ * (via Código Tap 4D do Cartão Virtual / Smart NFC ou leitura Web NFC / QR Tap),
+ * eliminando qualquer risco de pagar a loja errada num mercado com dezenas de agentes e clientes.
  */
 export const GlobalNfcChargeModal: React.FC = () => {
   const { token, refreshProfile } = useAuth();
@@ -40,27 +47,21 @@ export const GlobalNfcChargeModal: React.FC = () => {
   const dismissedIdsRef = useRef<Set<string>>(new Set());
   const busyRef = useRef(false);
   const lastAlertedIdRef = useRef<string | null>(null);
-  const radarActiveRef = useRef(false);
+  const activeTapSessionRef = useRef<string | null>(null);
 
   const pollCharges = useCallback(async () => {
     if (!token || busyRef.current) return;
-    try {
-      const qs = radarActiveRef.current ? '?active=1' : '';
-      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/charges${qs}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!res.ok) return;
-      const list: PendingNfcCharge[] = await res.json();
-      if (!Array.isArray(list)) return;
+    const hb = activeTapSessionRef.current;
+    const qs = hb ? `?hb_session=${encodeURIComponent(hb)}` : '';
+    const res = await apiFetch<PendingNfcCharge[]>(`/api/v1/proximity/charges${qs}`);
+    if (!res.ok || !Array.isArray(res.data)) return;
 
-      const next = list.find((c) => !dismissedIdsRef.current.has(c.id)) || null;
-      setActiveCharge((prev) => {
-        if (prev && list.some((c) => c.id === prev.id)) return prev;
-        return next;
-      });
-    } catch {
-      // Polling em background: silencioso
-    }
+    const list = res.data;
+    const next = list.find((c) => !dismissedIdsRef.current.has(c.id)) || null;
+    setActiveCharge((prev) => {
+      if (prev && list.some((c) => c.id === prev.id)) return prev;
+      return next;
+    });
   }, [token]);
 
   useEffect(() => {
@@ -68,19 +69,45 @@ export const GlobalNfcChargeModal: React.FC = () => {
       setActiveCharge(null);
       return;
     }
+
     void pollCharges();
-    const onRadarToggle = (e: Event) => {
-      const active = Boolean((e as CustomEvent<boolean>).detail);
-      radarActiveRef.current = active;
-      if (active) void pollCharges();
+
+    const onTapSession = (e: Event) => {
+      const sid = (e as CustomEvent<string | null>).detail || null;
+      activeTapSessionRef.current = sid;
+      if (sid) void pollCharges();
     };
-    window.addEventListener('kesh:nfc-radar-active', onRadarToggle);
+
+    const onClaimed = (e: Event) => {
+      const claimed = (e as CustomEvent<PendingNfcCharge>).detail;
+      if (claimed?.id) {
+        dismissedIdsRef.current.delete(claimed.id);
+        setActiveCharge(claimed);
+      }
+    };
+
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        void pollCharges();
+      }
+    };
+
+    window.addEventListener('kesh:nfc-tap-session', onTapSession);
+    window.addEventListener('kesh:nfc-charge-claimed', onClaimed);
+    document.addEventListener('visibilitychange', onVisibility);
+
     const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+      // Continua a fazer polling rápido quando existe sessão Tap ativa (mesmo em teste multi-janela)
+      if (!activeTapSessionRef.current && typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
       void pollCharges();
-    }, 2500);
+    }, 1800);
+
     return () => {
-      window.removeEventListener('kesh:nfc-radar-active', onRadarToggle);
+      window.removeEventListener('kesh:nfc-tap-session', onTapSession);
+      window.removeEventListener('kesh:nfc-charge-claimed', onClaimed);
+      document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(timer);
     };
   }, [token, pollCharges]);
@@ -98,46 +125,43 @@ export const GlobalNfcChargeModal: React.FC = () => {
     busyRef.current = true;
     const charge = activeCharge;
     try {
-      const res = await fetch(
-        `${API_BASE_URL}/api/v1/proximity/charges/${encodeURIComponent(charge.id)}/accept`,
+      const res = await apiFetch<any>(
+        `/api/v1/proximity/charges/${encodeURIComponent(charge.id)}/accept`,
         {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-            'X-Idempotency-Key': generateIdempotencyKey('pxchg'),
-          },
+          idempotencyKey: generateIdempotencyKey('pxchg'),
           body: JSON.stringify({ pin }),
         }
       );
-      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Não foi possível concluir o pagamento por aproximação.');
+        throw new Error(res.error || 'Não foi possível concluir o pagamento por aproximação.');
       }
       dismissedIdsRef.current.add(charge.id);
       setActiveCharge(null);
       setReceipt({
         merchant: charge.display_name,
-        amountCents: data.amount_cents ?? charge.amount_cents,
-        fingerprint: data.fingerprint || data.tx_fingerprint || '',
+        amountCents: res.data?.amount_cents ?? charge.amount_cents,
+        fingerprint: res.data?.fingerprint || res.data?.tx_fingerprint || '',
       });
       await refreshProfile();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('kesh:nfc-payment-completed'));
+      }
     } finally {
       busyRef.current = false;
     }
   };
 
   const handleReject = async () => {
-    if (!activeCharge || !token) return;
+    if (!activeCharge) return;
     const charge = activeCharge;
     busyRef.current = true;
     try {
-      await fetch(`${API_BASE_URL}/api/v1/proximity/charges/${encodeURIComponent(charge.id)}/reject`, {
+      await apiFetch(`/api/v1/proximity/charges/${encodeURIComponent(charge.id)}/reject`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
       });
     } catch {
-      // A recusa é local; falha de rede não deve manter o popup aberto
+      // falha de rede não deve bloquear fecho da recusa
     } finally {
       dismissedIdsRef.current.add(charge.id);
       setActiveCharge(null);
@@ -161,14 +185,13 @@ export const GlobalNfcChargeModal: React.FC = () => {
           onDecline={handleReject}
           declineLabel="Rejeitar"
           onClose={() => {
-            dismissedIdsRef.current.add(activeCharge.id);
-            setActiveCharge(null);
+            void handleReject();
           }}
         />
       )}
 
       {receipt && (
-        <div className="fixed inset-0 z-[140] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-[145] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="relative w-full max-w-xs bg-white rounded-3xl p-6 text-center shadow-2xl space-y-3 animate-kesh-pop">
             <button
               type="button"

@@ -813,3 +813,22 @@
 - Criado `docs/DEPLOY_ALMALINUX.md` com o guia completo de produção em AlmaLinux + cPanel (`systemd` para backend porta `9000` e frontend porta `3000`, Apache Reverse Proxy HTTP/HTTPS preservando `/.well-known/`, PostgreSQL 16 `uuid-ossp`/`kesh_owner`/`kesh_app`, criação de `SUPER_ADMIN` e script `/opt/keshvoucher/deploy.sh`).
 - Atualizado `docs/API_DOCUMENTATION.md` com a Secção 20 (Grupos KeshPin/PIN/beneficiário, NFC bidirecional & cobrança POS, e revisão administrativa de registos).
 - Atualizado `README.md` com índice de toda a documentação e instruções de desenvolvimento/deploy.
+
+
+## [2026-12-25] Motor Smart NFC 1:1 Anti-Colisão (< 5s Tap), Códigos QR ISO Reais + Leitor e Gift Voucher WhatsApp (PIN + Link)
+- **Motor Smart NFC 1:1 Anti-Colisão & Descarte Instantâneo (`migrations.go`, `proximity_charge.go`, `handshake.go`, `security_pins.go`, `main.go`)**:
+  - Adicionadas colunas `tap_code VARCHAR(8)`, `ephemeral_token VARCHAR(64)`, `target_user_id UUID`, `target_wallet_id UUID` e `last_heartbeat_at TIMESTAMPTZ` em `proximity_sessions` (`mode` expandido com `'CARD_TAP'` e `status` com `'PAIRED'`).
+  - Eliminado o broadcast global em mercados densos: `GET /api/v1/proximity/charges` devolve apenas cobranças emparelhadas 1-para-1 (`target_wallet_id = caller.wallet_id`).
+  - Criados endpoints `POST /api/v1/proximity/tap-ready` (Cartão Virtual horizontal / modo Tap 1:1 com código 4D efémero + lease de `18s` renovado por heartbeat `?hb=1` / `?hb_session=`), `POST /api/v1/proximity/claim` (`FOR UPDATE SKIP LOCKED`) e `POST /api/v1/proximity/cancel-all`.
+  - `POST /api/v1/proximity/charge` aberto a **C2C (`CONSUMER`)**, `AGENT_POS` e `MERCHANT_ADMIN` (mascara nome civil em contas pessoais; exibe nome completo do estabelecimento + agente em contas comerciais).
+  - Unificado o fallback de verificação de PIN (`SEND -> TX -> USSD`) em `VerifyTxPin` / `EnforceOperationPinAndLimit` e suporte opcional a `pin` (4 dígitos) em `POST /api/v1/auth/register`.
+- **Códigos QR ISO/IEC 18004 Reais & Leitor Ótico (`KeshQRCode.tsx`, `KeshQRScannerModal.tsx`, `contacts_qr.go`, `storepay.go`)**:
+  - Substituídos todos os SVGs decorativos (`MinimalQRCode` e ícone estático de talão POS) por QR Codes reais ISO/IEC 18004 (`qrcode` ECC nível M) em `Receber (QR)`, Token 6D Loja, Cartão Virtual Tap 4D, Talão POS do Agente, Gift Vouchers, Payment Links e Conversão de Saldo em KeshPin.
+  - Adicionado leitor `KeshQRScannerModal` (câmara `BarcodeDetector` + fallback `jsQR` + upload de imagem/screenshot) e suporte a deep-links `/?pay_qr=`, `/?redeem_pin=` e `/?tap=` mesmo antes do login.
+  - Adicionado `GET /api/v1/users/resolve-qr?token=...` e resolução direta de tokens dinâmicos `KQR-...` / URLs completas em `GET /api/v1/store-pay/lookup/{code}`.
+- **Gift Voucher WhatsApp (`pillars.go`, `PillarsHubSection.tsx`, `WalletCashInSection.tsx`, `app/page.tsx`)**:
+  - `POST /api/v1/vouchers/gift` devolve no topo `pin` (16 dígitos), `masked_pin`, `serial_number`, `redeem_url` (`/?redeem_pin=<PIN>`) e `whatsapp_url` com número moçambicano normalizado (`2588XXXXXXXX`), PIN formatado e link clicável que pré-preenche automaticamente o depósito na carteira.
+- **Separação de UI & Central Partilhada `SmartNfcModal` (`SmartNfcModal.tsx`, `useSmartNfcSession.ts`, `GlobalNfcChargeModal.tsx`, `StorePaymentSection.tsx`, `VirtualCardSection.tsx`, `DashboardLayout.tsx`)**:
+  - `Receber (QR)` separado completamente do NFC (zero sessões NFC criadas em segundo plano ao abrir o QR dinâmico 120s).
+  - `SmartNfcModal` montado globalmente com 3 modos claros (`Pagar / Tap`, `Cobrar`, `Receber`) e cancelamento instantâneo `keepalive: true` (`< 50ms`) ao fechar modal/cartão horizontal, pressionar `Escape`, trocar de aba ou desmontar.
+- **Verificações**: `tsc --noEmit` (`0`), `go test ./...` + `go build -o kesh_server.exe ./cmd/server/...` (`0`), e suite E2E FinTech (`ALL E2E FINTECH CHECKS PASSED`).

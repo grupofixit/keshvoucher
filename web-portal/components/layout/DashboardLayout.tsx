@@ -13,6 +13,7 @@ import { MobileBottomNav } from './MobileBottomNav';
 import { CommandPalette } from './CommandPalette';
 import { GlobalCardApprovalModal } from '../GlobalCardApprovalModal';
 import { GlobalNfcChargeModal } from '../GlobalNfcChargeModal';
+import { SmartNfcModal } from '../nfc/SmartNfcModal';
 import { AccountReviewBanner } from '../AccountReviewBanner';
 
 export interface DashboardLayoutProps {
@@ -130,8 +131,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       {/* Global Virtual Card Payment Approval Popup (with 4-digit PIN) */}
       <GlobalCardApprovalModal />
 
-      {/* Global NFC POS Charge Popup (estabelecimento + agente, confirmação com PIN) */}
+      {/* Global NFC POS Charge Popup (estabelecimento + agente + C2C, confirmação com PIN) */}
       <GlobalNfcChargeModal />
+
+      {/* Unified Shared Smart NFC Interface (1:1 Anti-Collision Tap, Cobrar & Receber) */}
+      <SmartNfcModal />
     </div>
   );
 };

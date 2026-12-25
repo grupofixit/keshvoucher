@@ -411,7 +411,7 @@ func (s *TopupService) EnforceOperationPinAndLimit(ctx context.Context, redisCli
 	case "NFC":
 		limitCents = settings.LimitNFCCents
 		requirePinPref = settings.RequirePinNFC
-		pinType = "TX"
+		pinType = "SEND"
 		catLabel = "aproximação (NFC)"
 	default:
 		return fmt.Errorf("categoria de operação inválida: %s", opCategory)
@@ -532,6 +532,9 @@ func (s *TopupService) VerifyTxPin(ctx context.Context, userID, pinType, plainPi
 	if txHash != "" {
 		return verifyPinHash(txHash, plainPin), nil
 	}
+	if sendHash != "" {
+		return verifyPinHash(sendHash, plainPin), nil
+	}
 	if ussdHash != "" {
 		return verifyPinHash(ussdHash, plainPin), nil
 	}
@@ -551,7 +554,7 @@ func (s *TopupService) ListNearbyNFCCards(ctx context.Context, excludeWalletID s
 			COALESCE(u.account_type, 'PERSONAL'),
 			COALESCE(u.role, 'CONSUMER'),
 			COALESCE(u.verification_badge, 'NONE'),
-			vc.nfc_tag
+			'KESH_CARD:MASKED'
 		FROM virtual_cards vc
 		JOIN users u ON u.id = vc.user_id
 		WHERE vc.status = 'ACTIVE'

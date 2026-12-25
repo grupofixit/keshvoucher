@@ -7,9 +7,10 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from './AuthContext';
 import { API_BASE_URL, generateIdempotencyKey, toCents, formatMT } from '../lib/api';
+import { KeshQRCode } from './qr/KeshQRCode';
+import { openSmartNfcModal } from './nfc/useSmartNfcSession';
 import {
   Printer,
-  QrCode,
   CheckCircle2,
   Phone,
   Coins,
@@ -22,6 +23,7 @@ import {
   Wallet,
   UserCheck,
   AlertTriangle,
+  Wifi,
 } from 'lucide-react';
 
 export const AgentPOSTerminal: React.FC = () => {
@@ -380,9 +382,19 @@ export const AgentPOSTerminal: React.FC = () => {
           <div className="text-3xl font-black tracking-tight">
             {(floatBalance / 100).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
           </div>
-          <p className="text-xs text-emerald-100/90 mt-1">
-            Operador: <strong>João Tembe</strong> (+258 84 998 8776) • Recarga via SIMOrede ou M-Pesa
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
+            <p className="text-xs text-emerald-100/90">
+              Operador: <strong>João Tembe</strong> (+258 84 998 8776) • Recarga via SIMOrede ou M-Pesa
+            </p>
+            <button
+              type="button"
+              onClick={() => openSmartNfcModal({ tab: 'charge' })}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-950/80 hover:bg-slate-950 text-amber-300 border border-amber-400/40 text-xs font-black shadow-md transition"
+            >
+              <Wifi className="w-3.5 h-3.5" />
+              <span>Cobrar por NFC (POS)</span>
+            </button>
+          </div>
         </div>
 
         {/* Seletor de Modo: 4 Modos */}
@@ -867,10 +879,21 @@ export const AgentPOSTerminal: React.FC = () => {
               </div>
 
               <div className="flex flex-col items-center justify-center pt-2">
-                <div className="w-24 h-24 bg-white border border-slate-300 rounded-lg p-2 flex items-center justify-center shadow-sm">
-                  <QrCode className="w-20 h-20 text-slate-900" />
+                <div className="bg-white border border-slate-300 rounded-xl p-2 flex items-center justify-center shadow-sm">
+                  <KeshQRCode
+                    value={`${
+                      typeof window !== 'undefined'
+                        ? window.location.origin
+                        : 'https://kesh.grupofixit.co.mz'
+                    }/?redeem_pin=${encodeURIComponent(
+                      String(issuedReceipt.pin || '').replace(/\D/g, '')
+                    )}`}
+                    size={124}
+                  />
                 </div>
-                <span className="text-[10px] text-slate-400 mt-1">Escanear para depósito rápido</span>
+                <span className="text-[10px] text-slate-500 mt-1 font-semibold">
+                  Escaneie o QR para depositar o KeshPin na hora
+                </span>
               </div>
             </div>
           )}

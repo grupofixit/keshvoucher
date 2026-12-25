@@ -6,6 +6,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import { openSmartNfcModal } from './nfc/useSmartNfcSession';
 import { useAuth } from './AuthContext';
 import {
   API_BASE_URL,
@@ -372,12 +373,7 @@ export const HomeDashboardSection: React.FC<HomeDashboardSectionProps> = ({ onNa
   };
 
   const handleOpenNfc = () => {
-    try {
-      sessionStorage.setItem('kesh_prefill_pay_method', 'radar');
-    } catch {
-      // ignore
-    }
-    onNavigate('storepay');
+    openSmartNfcModal({ tab: 'tap' });
   };
 
   const handleOpenTransaction = (tx: RecentTransactionItem) => {

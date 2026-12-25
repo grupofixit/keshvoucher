@@ -8,6 +8,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import { PinConfirmModal } from './PinConfirmModal';
 import { API_BASE_URL, formatMT, maskFullName } from '../lib/api';
+import { KeshQRCode } from './qr/KeshQRCode';
+import { useSmartNfcSession, openSmartNfcModal } from './nfc/useSmartNfcSession';
 import {
   CreditCard,
   Wifi,
@@ -406,80 +408,38 @@ export const VirtualCardSection: React.FC = () => {
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Fullscreen Landscape Horizontal Modal state + Auto NFC session
+  // Fullscreen Landscape Horizontal Modal state + Auto 1:1 Ephemeral NFC Tap session
   const [isLandscapeOpen, setIsLandscapeOpen] = useState(false);
-  const [cardNfcSession, setCardNfcSession] = useState<{
-    id: string;
-    session_code: string;
-    status: string;
-    received_amount_cents?: number;
-    sender_name?: string;
-  } | null>(null);
-  const [activatingCardNfc, setActivatingCardNfc] = useState(false);
+  const {
+    session: cardNfcSession,
+    loading: activatingCardNfc,
+    startTapReady,
+    stopSession,
+  } = useSmartNfcSession(() => {
+    void refreshProfile();
+  });
 
-  const openCardActiveView = async () => {
+  const openCardActiveView = useCallback(async () => {
     setIsLandscapeOpen(true);
     if (!token || !card || card.status !== 'ACTIVE') return;
-    setActivatingCardNfc(true);
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/receive`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          amount_cents: 0,
-          purpose: 'Cartão Virtual NFC (Adição/Redução)',
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setCardNfcSession(data.session || data);
-      }
-    } catch {
-      // ignore background activation failure
-    } finally {
-      setActivatingCardNfc(false);
-    }
-  };
+    await startTapReady(false);
+  }, [token, card, startTapReady]);
 
-  const closeCardActiveView = () => {
-    const sid = cardNfcSession?.id;
-    const status = cardNfcSession?.status;
+  const closeCardActiveView = useCallback(() => {
+    stopSession();
     setIsLandscapeOpen(false);
-    setCardNfcSession(null);
-    if (sid && status === 'WAITING' && token) {
-      fetch(`${API_BASE_URL}/api/v1/proximity/sessions/${encodeURIComponent(sid)}/cancel`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
-    }
-  };
+  }, [stopSession]);
 
+  // Se o utilizador aceitar uma cobrança NFC no GlobalNfcChargeModal enquanto o cartão horizontal está aberto, fechar sessão limpa
   useEffect(() => {
-    if (!isLandscapeOpen || !cardNfcSession?.id || cardNfcSession.status !== 'WAITING' || !token) {
-      return;
-    }
-    const timer = setInterval(async () => {
-      try {
-        const res = await fetch(
-          `${API_BASE_URL}/api/v1/proximity/sessions/${encodeURIComponent(cardNfcSession.id)}`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        if (res.ok) {
-          const data = await res.json();
-          setCardNfcSession(data);
-          if (data.status === 'COMPLETED') {
-            refreshProfile();
-          }
-        }
-      } catch {
-        // ignore polling error
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [isLandscapeOpen, cardNfcSession?.id, cardNfcSession?.status, token, refreshProfile]);
+    if (typeof window === 'undefined') return;
+    const onNfcPaid = () => {
+      stopSession();
+      void refreshProfile();
+    };
+    window.addEventListener('kesh:nfc-payment-completed', onNfcPaid);
+    return () => window.removeEventListener('kesh:nfc-payment-completed', onNfcPaid);
+  }, [stopSession, refreshProfile]);
 
   // Horizontal card tooltip banner (first 5 views only)
   const [showHorizTip, setShowHorizTip] = useState(false);
@@ -631,14 +591,12 @@ export const VirtualCardSection: React.FC = () => {
     loadAccountStatus();
     loadPinSettings();
     loadMerchantRequests();
-    loadNearbyCards();
   }, [
     loadCard,
     loadPendingApprovals,
     loadAccountStatus,
     loadPinSettings,
     loadMerchantRequests,
-    loadNearbyCards,
   ]);
 
   // Show horizontal card tip only for the first 5 views, persisted in localStorage
@@ -680,15 +638,18 @@ export const VirtualCardSection: React.FC = () => {
     }
   };
 
-  // Close landscape modal on Escape
+  // Close landscape modal on Escape AND dispose NFC session immediately (< 50ms)
   useEffect(() => {
     if (!isLandscapeOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsLandscapeOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeCardActiveView();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isLandscapeOpen]);
+  }, [isLandscapeOpen, closeCardActiveView]);
 
   // Polling estilo Capitec a cada 3s para aprovações pendentes & estado na loja
   useEffect(() => {
@@ -1161,6 +1122,15 @@ export const VirtualCardSection: React.FC = () => {
                     </span>
 
                     <button
+                      type="button"
+                      onClick={() => openSmartNfcModal({ tab: 'tap' })}
+                      className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+                    >
+                      <Wifi className="w-3.5 h-3.5" />
+                      <span>Smart NFC</span>
+                    </button>
+
+                    <button
                       onClick={handleToggleFreeze}
                       disabled={togglingFreeze}
                       className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition ${
@@ -1183,10 +1153,20 @@ export const VirtualCardSection: React.FC = () => {
             <div className="space-y-6">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <form onSubmit={handleSendChargeRequest} className="space-y-4">
-                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
-                    Introduza apenas os <strong>8 dígitos</strong> após <code>KVC-</code>, alterne
-                    para os <strong>16 dígitos</strong> do cartão ou escolha um cliente na lista{' '}
-                    <strong>Cartões Próximos (NFC)</strong> abaixo.
+                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <span>
+                      Introduza os <strong>8 dígitos</strong> após <code>KVC-</code> ou os{' '}
+                      <strong>16 dígitos</strong> do cartão, ou cobre por aproximação 1:1 no{' '}
+                      <strong>Smart NFC</strong>.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openSmartNfcModal({ tab: 'charge' })}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-black shrink-0 flex items-center gap-1 transition"
+                    >
+                      <Wifi className="w-3.5 h-3.5" />
+                      <span>Cobrar NFC</span>
+                    </button>
                   </div>
 
                   {/* Mode Switcher */}
@@ -1465,31 +1445,68 @@ export const VirtualCardSection: React.FC = () => {
               </div>
             </div>
 
-            {/* Scannable Barcode Side Panel */}
+            {/* Scannable Barcode + Live 1:1 Ephemeral NFC Tap Panel */}
             <div className="w-full max-w-sm bg-white/95 rounded-3xl p-5 text-center shadow-2xl space-y-3">
               <div className="flex items-center justify-center gap-2 text-xs font-black uppercase tracking-wider text-slate-700">
                 <ScanLine className="w-4 h-4 text-emerald-600" />
-                Apresentar no Caixa / POS
+                Apresentar no Caixa / POS / Amigo
               </div>
               <MinimalBarcodeSVG
                 value={card.barcode_value}
                 digitsOnly={card.barcode_value.replace(/\D/g, '')}
                 large
               />
-              <p className="text-[11px] text-slate-500">
-                Estado NFC Tap:{' '}
-                <strong className={card.status === 'ACTIVE' ? 'text-emerald-700' : 'text-rose-700'}>
-                  {card.status !== 'ACTIVE'
-                    ? 'Cartão congelado'
-                    : activatingCardNfc
-                    ? 'A ativar radar do cartão...'
-                    : cardNfcSession?.status === 'COMPLETED'
-                    ? `Recebido +${formatMT(cardNfcSession.received_amount_cents || 0)} MT`
-                    : cardNfcSession
-                    ? `Ativo (${cardNfcSession.session_code}) — Pronto para receber/pagar`
-                    : 'Pronto para aproximação'}
-                </strong>
-              </p>
+
+              {/* Live 1:1 Anti-Collision 4D Tap Code + QR Tap */}
+              {card.status === 'ACTIVE' && (
+                <div className="rounded-2xl bg-slate-950 text-white p-3.5 border border-emerald-500/30 space-y-2">
+                  <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider">
+                    <span className="text-emerald-400 flex items-center gap-1">
+                      <Wifi className="w-3.5 h-3.5 animate-pulse" />
+                      Tap 1:1 Anti-Colisão
+                    </span>
+                    <span className="text-amber-300">Descarte Instantâneo</span>
+                  </div>
+
+                  {activatingCardNfc ? (
+                    <p className="text-xs text-slate-300 py-2">A ativar código Tap efémero...</p>
+                  ) : cardNfcSession?.status === 'COMPLETED' ? (
+                    <div className="py-1 text-emerald-300 text-xs font-black">
+                      Recebido +{formatMT(cardNfcSession.received_amount_cents || 0)} MT!
+                    </div>
+                  ) : cardNfcSession?.tap_code ? (
+                    <div className="flex items-center justify-between gap-3 bg-white/5 rounded-xl p-2.5">
+                      <div className="text-left">
+                        <span className="text-[9px] uppercase text-slate-400 font-bold block">
+                          Seu Código Tap 4D
+                        </span>
+                        <span className="font-mono text-2xl font-black tracking-[0.22em] text-amber-300 tabular-nums">
+                          {cardNfcSession.tap_code}
+                        </span>
+                        <span className="text-[10px] text-slate-300 block mt-0.5 leading-tight">
+                          Informe os 4 dígitos a quem cobra para receber o popup de PIN na hora.
+                        </span>
+                      </div>
+                      <div className="shrink-0">
+                        <KeshQRCode
+                          value={`${
+                            typeof window !== 'undefined'
+                              ? window.location.origin
+                              : 'https://kesh.grupofixit.co.mz'
+                          }/?tap=${encodeURIComponent(
+                            cardNfcSession.ephemeral_token || cardNfcSession.tap_code
+                          )}`}
+                          size={76}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-slate-300">
+                      Toque em &ldquo;Renovar Tap&rdquo; para gerar um código 4D efémero.
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-2 pt-1">
                 <button
@@ -1498,15 +1515,17 @@ export const VirtualCardSection: React.FC = () => {
                   disabled={card.status !== 'ACTIVE' || activatingCardNfc}
                   className="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-black transition disabled:opacity-50"
                 >
-                  + Receber NFC
+                  Renovar Tap 4D
                 </button>
                 <button
                   type="button"
-                  onClick={handleToggleFreeze}
-                  disabled={togglingFreeze}
-                  className="py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-black transition disabled:opacity-50"
+                  onClick={() => {
+                    closeCardActiveView();
+                    openSmartNfcModal({ tab: 'tap' });
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 text-[11px] font-black transition"
                 >
-                  {card.status === 'FROZEN' ? 'Ativar Cartão' : 'Congelar'}
+                  Digitar Código 4D
                 </button>
               </div>
             </div>

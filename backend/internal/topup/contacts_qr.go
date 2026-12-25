@@ -738,6 +738,16 @@ func verifyStatelessDynamicQRToken(token string) (string, int, error) {
 
 func extractDynamicQRToken(raw string) (string, bool) {
 	s := strings.TrimSpace(raw)
+	// Suporta URLs completas do portal (ex: https://kesh.grupofixit.co.mz/?pay_qr=KQR-...)
+	if idx := strings.Index(strings.ToLower(s), "pay_qr="); idx >= 0 {
+		sub := s[idx+len("pay_qr="):]
+		if amp := strings.IndexByte(sub, '&'); amp >= 0 {
+			sub = sub[:amp]
+		}
+		sub = strings.ReplaceAll(sub, "%3A", ":")
+		sub = strings.ReplaceAll(sub, "%3a", ":")
+		s = strings.TrimSpace(sub)
+	}
 	upper := strings.ToUpper(s)
 	if strings.HasPrefix(upper, "KESH_DYN:") {
 		s = strings.TrimSpace(s[len("KESH_DYN:"):])

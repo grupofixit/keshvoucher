@@ -5,10 +5,13 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
 import { useAuth } from './AuthContext';
 import { PinConfirmModal } from './PinConfirmModal';
 import { RecipientAutocompleteInput } from './RecipientAutocompleteInput';
-import { NfcChargeTerminal } from './NfcChargeTerminal';
+import { KeshQRCode } from './qr/KeshQRCode';
+import { KeshQRScannerModal, ParsedKeshQrIntent } from './qr/KeshQRScannerModal';
+import { openSmartNfcModal } from './nfc/useSmartNfcSession';
 import {
   API_BASE_URL,
   formatMT,
@@ -37,6 +40,9 @@ import {
   Sparkles,
   ShieldCheck,
   XCircle,
+  Camera,
+  ArrowUpRight,
+  ArrowDownLeft,
 } from 'lucide-react';
 
 interface PaymentToken {
@@ -107,28 +113,14 @@ interface TxPinPolicy {
   require_pin_nfc?: boolean;
 }
 
-type PendingPinIntent =
-  | {
-      kind: 'CODE';
-      sellerCode: string;
-      recipientLabel: string;
-      amountCents: number;
-      purpose: string;
-      idempKey: string;
-    }
-  | {
-      kind: 'RADAR';
-      receiver: ProximityReceiver;
-      sessionId: string;
-      amountCents: number;
-      purpose: string;
-      idempKey: string;
-    }
-  | {
-      kind: 'SEND_OFFER';
-      amountCents: number;
-      purpose: string;
-    };
+type PendingPinIntent = {
+  kind: 'CODE';
+  sellerCode: string;
+  recipientLabel: string;
+  amountCents: number;
+  purpose: string;
+  idempKey: string;
+};
 
 function parseMTToCents(raw: string): number {
   const s = (raw || '').trim();
@@ -146,54 +138,8 @@ function formatCountdownMMSS(totalSec: number): string {
   return `${mins}:${secs}`;
 }
 
-// Matriz SVG leve e nítida (zero dependências externas)
-const MinimalQRCode: React.FC<{ payload: string; sizePx?: number }> = ({
-  payload,
-  sizePx = 176,
-}) => {
-  const size = 21;
-  let hash = 2166136261;
-  for (let i = 0; i < payload.length; i++) {
-    hash ^= payload.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-
-  const isFinder = (r: number, c: number) => {
-    const inCorner = (rr: number, cc: number) => r >= rr && r < rr + 7 && c >= cc && c < cc + 7;
-    return inCorner(0, 0) || inCorner(0, size - 7) || inCorner(size - 7, 0);
-  };
-
-  const finderFilled = (r: number, c: number) => {
-    const lr = r >= size - 7 ? r - (size - 7) : r;
-    const lc = c >= size - 7 ? c - (size - 7) : c;
-    if (lr === 0 || lr === 6 || lc === 0 || lc === 6) return true;
-    return lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4;
-  };
-
-  const cells: JSX.Element[] = [];
-  for (let r = 0; r < size; r++) {
-    for (let c = 0; c < size; c++) {
-      const dark = isFinder(r, c)
-        ? finderFilled(r, c)
-        : (((hash ^ (r * 31 + c * 17) ^ ((r * c) << 3)) >>> ((r + c) % 16)) & 1) === 1;
-      if (dark) {
-        cells.push(<rect key={`${r}-${c}`} x={c} y={r} width={1} height={1} fill="#064e3b" />);
-      }
-    }
-  }
-
-  return (
-    <svg
-      viewBox={`-1 -1 ${size + 2} ${size + 2}`}
-      style={{ width: sizePx, height: sizePx }}
-      className="bg-white rounded-2xl p-2 border border-emerald-100 shadow-inner"
-    >
-      {cells}
-    </svg>
-  );
-};
-
 export const StorePaymentSection: React.FC = () => {
+  const router = useRouter();
   const { user, token, balanceCents, refreshProfile } = useAuth();
   const canSell =
     user?.role === 'MERCHANT_ADMIN' ||
@@ -201,13 +147,14 @@ export const StorePaymentSection: React.FC = () => {
     user?.role === 'SUPER_ADMIN';
 
   const [mode, setMode] = useState<'pay' | 'myqr' | 'receive' | 'topup'>('pay');
-  const [payMethod, setPayMethod] = useState<'code' | 'token' | 'radar'>('code');
+  const [payMethod, setPayMethod] = useState<'code' | 'token' | 'nfc'>('code');
+  const [qrScannerOpen, setQrScannerOpen] = useState(false);
 
   // --- Cash App Numpad Shared Amount ---
   const [payAmountStr, setPayAmountStr] = useState('150');
   const [payPurpose, setPayPurpose] = useState('Compra rápida / Serviço');
 
-  // --- Method A: Código da Loja / Agente / Vendedor Informal ---
+  // --- Method A: Código da Loja / Agente / Vendedor Informal / QR Dinâmico ---
   const [sellerCode, setSellerCode] = useState('');
   const [isPrivateTransfer, setIsPrivateTransfer] = useState(false);
   const [sellerInfo, setSellerInfo] = useState<SellerLookup | null>(null);
@@ -231,39 +178,11 @@ export const StorePaymentSection: React.FC = () => {
   const [cancellingToken, setCancellingToken] = useState(false);
   const [cancelTokenNotice, setCancelTokenNotice] = useState<string | null>(null);
 
-  // --- Method C: Aproximação (Keshare Radar / Web NFC - ENVIAR) ---
-  const [radarActive, setRadarActive] = useState(false);
-  const [nfcSupported, setNfcSupported] = useState(false);
-  const [nearbyReceivers, setNearbyReceivers] = useState<ProximityReceiver[]>([]);
-  const [radarLoading, setRadarLoading] = useState(false);
-  const [sendingToSessionId, setSendingToSessionId] = useState<string | null>(null);
-  const [proximityReceipt, setProximityReceipt] = useState<{
-    recipient_name: string;
-    recipient_role?: string;
-    amount_cents: number;
-    purpose?: string;
-    fingerprint?: string;
-    new_sender_balance_cents?: number;
-  } | null>(null);
-
-  // --- My QR Dinâmico 120s + Aproximação (RECEBER) ---
+  // --- My QR Dinâmico 120s (PURO QR, SEM SESSÕES NFC FANTASMA EM BACKGROUND) ---
   const [myQrCopied, setMyQrCopied] = useState(false);
   const [dynamicQrPayload, setDynamicQrPayload] = useState<string>('');
   const [dynamicQrSecondsLeft, setDynamicQrSecondsLeft] = useState<number>(120);
   const [dynamicQrLoading, setDynamicQrLoading] = useState<boolean>(false);
-
-  const [receiveAmountStr, setReceiveAmountStr] = useState('');
-  const [receivePurpose, setReceivePurpose] = useState('');
-  const [receiveRadarActive, setReceiveRadarActive] = useState(false);
-  const [receiveModalOpen, setReceiveModalOpen] = useState(false);
-  const [receiveLoading, setReceiveLoading] = useState(false);
-  const [receiveSession, setReceiveSession] = useState<ReceiveSession | null>(null);
-  const [incomingSendOffers, setIncomingSendOffers] = useState<ProximityReceiver[]>([]);
-  const [acceptingSendId, setAcceptingSendId] = useState<string | null>(null);
-
-  // --- Send NFC Animated Scan Screen ---
-  const [sendScanSession, setSendScanSession] = useState<ReceiveSession | null>(null);
-  const [startingSendScan, setStartingSendScan] = useState(false);
 
   // --- Receive Token 6D (Comerciante) ---
   const [consumeInput, setConsumeInput] = useState('');
@@ -295,50 +214,57 @@ export const StorePaymentSection: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Read sessionStorage prefill from Quick Send (Home / Contacts) or NFC shortcut on mount
+  const lookupSellerByString = useCallback(
+    async (rawCode: string) => {
+      const clean = rawCode.trim();
+      if (!clean || !token) return;
+      setLookupLoading(true);
+      setErrorMsg(null);
+      setSellerInfo(null);
+      try {
+        const res = await fetch(
+          `${API_BASE_URL}/api/v1/store-pay/lookup/${encodeURIComponent(clean)}`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Destinatário ou QR não encontrado.');
+        setSellerInfo(data);
+      } catch (err: unknown) {
+        setErrorMsg(err instanceof Error ? err.message : 'Erro ao validar código/QR.');
+      } finally {
+        setLookupLoading(false);
+      }
+    },
+    [token]
+  );
+
+  // Read sessionStorage prefill from Quick Send (Home / Contacts / ?pay_qr=) or NFC shortcut on mount
   useEffect(() => {
-    setNfcSupported(typeof window !== 'undefined' && 'NDEFReader' in window);
     try {
       const prefillRecipient = sessionStorage.getItem('kesh_prefill_recipient');
       if (prefillRecipient && prefillRecipient.trim()) {
+        const code = prefillRecipient.trim();
+        sessionStorage.removeItem('kesh_prefill_recipient');
         setMode('pay');
         setPayMethod('code');
-        setSellerCode(prefillRecipient.trim());
+        setSellerCode(code);
         setSellerInfo(null);
-        sessionStorage.removeItem('kesh_prefill_recipient');
+        void lookupSellerByString(code);
       }
       const prefillMethod = sessionStorage.getItem('kesh_prefill_pay_method');
       if (prefillMethod === 'radar') {
-        setMode('pay');
-        setPayMethod('radar');
-        setRadarActive(true);
         sessionStorage.removeItem('kesh_prefill_pay_method');
+        openSmartNfcModal({ tab: 'tap' });
       } else if (prefillMethod === 'receive_nfc') {
-        setMode('myqr');
-        setReceiveModalOpen(true);
         sessionStorage.removeItem('kesh_prefill_pay_method');
+        openSmartNfcModal({ tab: 'receive' });
       }
     } catch {
       // ignore storage errors
     }
-  }, []);
-
-  // Restaurar sessão NFC RECEIVE ativa se existir no backend
-  useEffect(() => {
-    if (!token) return;
-    fetch(`${API_BASE_URL}/api/v1/proximity/receive/active`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
-      .then(async (res) => {
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data?.session && data.session.status === 'WAITING') {
-          setReceiveSession(data.session);
-          setReceiveRadarActive(true);
-        }
-      })
-      .catch(() => {});
-  }, [token]);
+  }, [lookupSellerByString]);
 
   // Load user's tx-pin policy
   useEffect(() => {
@@ -428,81 +354,6 @@ export const StorePaymentSection: React.FC = () => {
     return () => clearInterval(timer);
   }, [activeToken, token, refreshProfile]);
 
-  // Polling ao vivo para recetores próximos (Pagar -> Aproximar, pausado quando document.hidden)
-  const loadNearbyReceivers = useCallback(async () => {
-    if (!token) return;
-    if (typeof document !== 'undefined' && document.hidden) return;
-    try {
-      setRadarLoading(true);
-      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/receivers`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const list: ProximityReceiver[] = Array.isArray(data)
-          ? data
-          : Array.isArray(data?.receivers)
-          ? data.receivers
-          : Array.isArray(data?.sessions)
-          ? data.sessions
-          : [];
-        setNearbyReceivers(list);
-      }
-    } catch {
-      // Ignore transient network hiccup
-    } finally {
-      setRadarLoading(false);
-    }
-  }, [token]);
-
-  useEffect(() => {
-    const isRadarLive = radarActive && payMethod === 'radar' && mode === 'pay' && Boolean(token);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('kesh:nfc-radar-active', { detail: isRadarLive }));
-    }
-    if (!isRadarLive) return;
-    void loadNearbyReceivers();
-    const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      void loadNearbyReceivers();
-    }, 2500);
-    return () => {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('kesh:nfc-radar-active', { detail: false }));
-      }
-      clearInterval(timer);
-    };
-  }, [radarActive, payMethod, mode, token, loadNearbyReceivers]);
-
-  // Polling ao vivo da sessão de receção por aproximação (Meu QR -> Receber, pausado quando document.hidden)
-  useEffect(() => {
-    const sid = receiveSession?.id || receiveSession?.session_id;
-    if (!receiveRadarActive || !sid || receiveSession?.status === 'COMPLETED' || !token) return;
-    const timer = setInterval(async () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      try {
-        const res = await fetch(
-          `${API_BASE_URL}/api/v1/proximity/sessions/${encodeURIComponent(sid)}`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-          }
-        );
-        if (res.ok) {
-          const updated: ReceiveSession = await res.json();
-          setReceiveSession(updated);
-          if (updated.status === 'COMPLETED') {
-            refreshProfile();
-          } else if (updated.status === 'EXPIRED' || updated.status === 'CANCELLED') {
-            setReceiveRadarActive(false);
-          }
-        }
-      } catch {
-        // Ignore transient network hiccup
-      }
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [receiveRadarActive, receiveSession, token, refreshProfile]);
-
   const loadRecent = useCallback(async () => {
     if (!canSell || !token) return;
     try {
@@ -538,26 +389,7 @@ export const StorePaymentSection: React.FC = () => {
   };
 
   const handleLookupSeller = async () => {
-    const clean = sellerCode.trim();
-    if (!clean) return;
-    setLookupLoading(true);
-    setErrorMsg(null);
-    setSellerInfo(null);
-    try {
-      const res = await fetch(
-        `${API_BASE_URL}/api/v1/store-pay/lookup/${encodeURIComponent(clean)}`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        }
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Loja/vendedor não encontrado.');
-      setSellerInfo(data);
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao procurar código.');
-    } finally {
-      setLookupLoading(false);
-    }
+    await lookupSellerByString(sellerCode);
   };
 
   const executePayBySellerCode = async (
@@ -647,303 +479,36 @@ export const StorePaymentSection: React.FC = () => {
     await executePayBySellerCode(cleanCode, amountCents, payPurpose, idempKey);
   };
 
-  const executeSendProximity = async (
-    receiver: ProximityReceiver,
-    sid: string,
-    amountCents: number,
-    purpose: string,
-    idempKey: string,
-    pinValue?: string
-  ) => {
-    setSendingToSessionId(sid);
+  const handleQrDetected = (intent: ParsedKeshQrIntent) => {
     setErrorMsg(null);
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/send`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'X-Idempotency-Key': idempKey,
-        },
-        body: JSON.stringify({
-          receiver_session_id: sid,
-          amount_cents: amountCents,
-          purpose,
-          pin: pinValue || undefined,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erro ao enviar por aproximação.');
-
-      setPendingPinIntent(null);
-      setProximityReceipt({
-        recipient_name: data.recipient_name || data.receiver_name || receiver.display_name,
-        recipient_role: data.recipient_role || receiver.role,
-        amount_cents: data.amount_cents ?? amountCents,
-        purpose: data.purpose || purpose,
-        fingerprint: data.fingerprint || data.tx_fingerprint || '',
-        new_sender_balance_cents: data.new_sender_balance_cents ?? data.sender_balance_cents,
-      });
-      void loadNearbyReceivers();
-      refreshProfile();
-    } catch (err: unknown) {
-      setPendingPinIntent(null);
-      setErrorMsg(err instanceof Error ? err.message : 'Falha no envio por aproximação.');
-    } finally {
-      setSendingToSessionId(null);
-    }
-  };
-
-  const handleSendProximity = async (receiver: ProximityReceiver) => {
-    const sid = receiver.session_id || receiver.id;
-    if (!sid) return;
-    setErrorMsg(null);
-    setProximityReceipt(null);
-    const numpadAmountCents = parseMTToCents(payAmountStr);
-    const suggested =
-      receiver.expected_amount_cents ??
-      receiver.suggested_amount_cents ??
-      receiver.amount_cents ??
-      0;
-    const amountCents = numpadAmountCents > 0 ? numpadAmountCents : suggested;
-    if (!amountCents || amountCents <= 0) {
-      setErrorMsg('Escolha um valor superior a 0 MT no teclado antes de enviar.');
+    if (intent.kind === 'PAY_RECIPIENT') {
+      setMode('pay');
+      setPayMethod('code');
+      setSellerCode(intent.code);
+      void lookupSellerByString(intent.code);
       return;
     }
-
-    const purpose = payPurpose || receiver.purpose || 'Pagamento por Aproximação';
-    const idempKey = generateIdempotencyKey('proxsend');
-    const requireNfcPin =
-      typeof pinPolicy?.require_pin_nfc === 'boolean'
-        ? pinPolicy.require_pin_nfc
-        : Boolean(pinPolicy?.require_pin_on_tap);
-
-    if (amountCents > 150000 || requireNfcPin) {
-      setPendingPinIntent({
-        kind: 'RADAR',
-        receiver,
-        sessionId: sid,
-        amountCents,
-        purpose,
-        idempKey,
-      });
-      return;
-    }
-
-    await executeSendProximity(receiver, sid, amountCents, purpose, idempKey);
-  };
-
-  const executeStartSendScan = async (amountCents: number, purpose: string, pinValue?: string) => {
-    if (!token) return;
-    setErrorMsg(null);
-    setProximityReceipt(null);
-    setStartingSendScan(true);
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/send-offer`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          amount_cents: amountCents,
-          purpose: purpose.trim() || 'Pagamento por aproximação Kesh',
-          pin: pinValue || undefined,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Não foi possível iniciar o envio por NFC.');
-      setPendingPinIntent(null);
-      setSendScanSession(data);
-      setRadarActive(true);
-    } catch (err: unknown) {
-      setPendingPinIntent(null);
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao iniciar envio NFC.');
-    } finally {
-      setStartingSendScan(false);
-    }
-  };
-
-  const handleStartSendScan = () => {
-    setErrorMsg(null);
-    const amountCents = parseMTToCents(payAmountStr);
-    if (!amountCents || amountCents <= 0) {
-      setErrorMsg('Digite um valor superior a 0 MT antes de enviar por NFC.');
-      return;
-    }
-    if (amountCents > balanceCents) {
-      setErrorMsg('Saldo disponível insuficiente na carteira.');
-      return;
-    }
-    const purpose = payPurpose.trim() || 'Pagamento por aproximação Kesh';
-    const needsPin = amountCents > 150000 || Boolean(pinPolicy?.require_pin_nfc);
-    if (needsPin) {
-      setPendingPinIntent({ kind: 'SEND_OFFER', amountCents, purpose });
-      return;
-    }
-    void executeStartSendScan(amountCents, purpose);
-  };
-
-  const handleCancelSendScan = async () => {
-    const sid = sendScanSession?.id;
-    setSendScanSession(null);
-    if (sid && token) {
-      await fetch(`${API_BASE_URL}/api/v1/proximity/sessions/${encodeURIComponent(sid)}/cancel`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      }).catch(() => {});
-    }
-  };
-
-  const handleAcceptSendOffer = async (offer: ProximityReceiver) => {
-    const sid = offer.id || offer.session_id || '';
-    if (!sid || !token) return;
-    setAcceptingSendId(sid);
-    setErrorMsg(null);
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/accept-send`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'X-Idempotency-Key': generateIdempotencyKey('pxacc'),
-        },
-        body: JSON.stringify({ send_session_id: sid }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Não foi possível aceitar o pagamento NFC.');
-      setIncomingSendOffers((prev) => prev.filter((o) => (o.id || o.session_id) !== sid));
-      setReceiveSession({
-        id: sid,
-        status: 'COMPLETED',
-        received_amount_cents: data.amount_cents ?? offer.amount_cents ?? 0,
-        sender_name: data.sender_name || offer.display_name,
-        fingerprint: data.fingerprint || '',
-      });
-      setReceiveModalOpen(true);
-      refreshProfile();
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao receber pagamento NFC.');
-    } finally {
-      setAcceptingSendId(null);
-    }
-  };
-
-  // Auto-iniciar escuta NFC e polling de ofertas SEND quando abre Receber (QR / NFC)
-  useEffect(() => {
-    if (mode !== 'myqr' || !token) return;
-    let active = true;
-    const ensureListening = async () => {
-      if (!receiveRadarActive && !receiveSession) {
-        try {
-          const res = await fetch(`${API_BASE_URL}/api/v1/proximity/receive`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ amount_cents: 0, purpose: 'Recebimento por Aproximação' }),
-          });
-          if (res.ok && active) {
-            const data = await res.json();
-            setReceiveSession(data.session || data);
-            setReceiveRadarActive(true);
-          }
-        } catch {
-          // ignore
-        }
-      }
-    };
-    const fetchSenders = async () => {
-      try {
-        const res = await fetch(`${API_BASE_URL}/api/v1/proximity/senders`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (res.ok && active) {
-          const data = await res.json();
-          setIncomingSendOffers(Array.isArray(data) ? data : data.senders || []);
-        }
-      } catch {
-        // ignore
-      }
-    };
-    void ensureListening();
-    void fetchSenders();
-    const timer = setInterval(fetchSenders, 2500);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, [mode, token]);
-
-  // Polling da tela de scan animado de envio (sendScanSession)
-  useEffect(() => {
-    if (!sendScanSession?.id || sendScanSession.status !== 'WAITING' || !token) return;
-    const timer = setInterval(async () => {
-      try {
-        const res = await fetch(
-          `${API_BASE_URL}/api/v1/proximity/sessions/${encodeURIComponent(sendScanSession.id!)}`,
-          { headers: { Authorization: `Bearer ${token}` } }
-        );
-        if (res.ok) {
-          const data = await res.json();
-          if (data.status === 'COMPLETED') {
-            setSendScanSession(data);
-            refreshProfile();
-          }
-        }
-      } catch {
-        // ignore
-      }
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [sendScanSession?.id, sendScanSession?.status, token, refreshProfile]);
-
-  const handleToggleReceiveRadar = async () => {
-    setErrorMsg(null);
-    if (receiveRadarActive && receiveSession?.status !== 'COMPLETED') {
-      const sid = receiveSession?.id;
-      setReceiveRadarActive(false);
-      setReceiveModalOpen(false);
-      setReceiveSession(null);
-      if (sid && token) {
-        await fetch(`${API_BASE_URL}/api/v1/proximity/sessions/${encodeURIComponent(sid)}/cancel`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}` },
-        }).catch(() => {});
+    if (intent.kind === 'STORE_TOKEN_6D') {
+      if (canSell) {
+        setMode('receive');
+        setConsumeInput(intent.tokenCode);
+      } else {
+        setErrorMsg('Este QR é um Token 6D de pagamento em loja (apenas agentes/lojas podem liquidá-lo).');
       }
       return;
     }
-    setReceiveLoading(true);
-    setReceiveSession(null);
-    try {
-      const expectedCents = receiveAmountStr.trim() ? parseMTToCents(receiveAmountStr) : 0;
-      const res = await fetch(`${API_BASE_URL}/api/v1/proximity/receive`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          expected_amount_cents: expectedCents,
-          amount_cents: expectedCents,
-          purpose: receivePurpose.trim() || 'Recebimento por Aproximação',
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Não foi possível ativar o radar de receção.');
-      const session: ReceiveSession = data.session || data;
-      setReceiveSession({
-        ...session,
-        status: session.status || 'WAITING',
-      });
-      setReceiveRadarActive(true);
-      setReceiveModalOpen(true);
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Falha ao ativar Aproximação (Receber).');
-      setReceiveRadarActive(false);
-    } finally {
-      setReceiveLoading(false);
+    if (intent.kind === 'NFC_TAP') {
+      openSmartNfcModal({ tab: 'tap', prefillTapCode: intent.tapCode });
+      return;
+    }
+    if (intent.kind === 'REDEEM_PIN') {
+      if (typeof window !== 'undefined') {
+        window.location.href = `/?redeem_pin=${encodeURIComponent(intent.pin)}`;
+      }
+      return;
+    }
+    if (intent.kind === 'PAYMENT_LINK') {
+      router.push(`/pay/${encodeURIComponent(intent.slug)}`);
     }
   };
 
@@ -1093,7 +658,13 @@ export const StorePaymentSection: React.FC = () => {
       : phoneClean !== '—'
       ? phoneClean
       : user?.username || '000000';
-  const myQrPayload = dynamicQrPayload || `KESH_SELLER:${sellerDisplayCode}`;
+  const rawQrToken = dynamicQrPayload
+    ? dynamicQrPayload.replace(/^KESH_DYN:/i, '').trim()
+    : '';
+  const myQrPayload =
+    rawQrToken && typeof window !== 'undefined'
+      ? `${window.location.origin}/?pay_qr=${encodeURIComponent(rawQrToken)}`
+      : dynamicQrPayload || `KESH_SELLER:${sellerDisplayCode}`;
 
   const copyText = async (txt: string, type: 'token' | 'myqr') => {
     await navigator.clipboard.writeText(txt);
@@ -1175,7 +746,22 @@ export const StorePaymentSection: React.FC = () => {
             }`}
           >
             <QrCode className="w-4 h-4" />
-            <span>Receber (QR / NFC)</span>
+            <span>Receber (QR)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              openSmartNfcModal({
+                tab: 'tap',
+                prefillAmountMT: payAmountStr !== '0' ? payAmountStr : undefined,
+                prefillPurpose: payPurpose,
+              })
+            }
+            className="flex-1 min-w-[140px] flex items-center justify-center gap-2 py-3.5 px-3 text-xs sm:text-sm font-bold text-slate-600 hover:text-emerald-700 hover:bg-emerald-50/60 transition"
+          >
+            <Wifi className="w-4 h-4 text-emerald-600" />
+            <span>Smart NFC</span>
           </button>
 
           {canSell && (
@@ -1306,22 +892,6 @@ export const StorePaymentSection: React.FC = () => {
                     className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
-
-                {payMethod === 'radar' && (
-                  <button
-                    type="button"
-                    onClick={handleStartSendScan}
-                    disabled={startingSendScan || parseMTToCents(payAmountStr) <= 0}
-                    className="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-black shadow-lg shadow-emerald-600/20 flex items-center justify-center gap-2 transition disabled:opacity-50"
-                  >
-                    <Wifi className="w-4 h-4" />
-                    <span>
-                      {startingSendScan
-                        ? 'A iniciar envio...'
-                        : `Enviar ${payAmountStr || '0'} MT por NFC`}
-                    </span>
-                  </button>
-                )}
               </div>
 
               {/* Right: Choose HOW to pay */}
@@ -1332,7 +902,6 @@ export const StorePaymentSection: React.FC = () => {
                     onClick={() => {
                       setPayMethod('code');
                       setErrorMsg(null);
-                      setRadarActive(false);
                     }}
                     className={`py-2 px-2 rounded-xl text-[11px] font-bold transition ${
                       payMethod === 'code'
@@ -1347,7 +916,6 @@ export const StorePaymentSection: React.FC = () => {
                     onClick={() => {
                       setPayMethod('token');
                       setErrorMsg(null);
-                      setRadarActive(false);
                     }}
                     className={`py-2 px-2 rounded-xl text-[11px] font-bold transition ${
                       payMethod === 'token'
@@ -1355,22 +923,21 @@ export const StorePaymentSection: React.FC = () => {
                         : 'text-slate-500'
                     }`}
                   >
-                    QR / Token 6D
+                    Token 6D Loja
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setPayMethod('radar');
-                      setRadarActive(true);
+                      setPayMethod('nfc');
                       setErrorMsg(null);
                     }}
                     className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition ${
-                      payMethod === 'radar'
+                      payMethod === 'nfc'
                         ? 'bg-white text-emerald-700 shadow-sm'
                         : 'text-slate-500'
                     }`}
                   >
-                    <Wifi className="w-3.5 h-3.5" /> NFC / Aproximar
+                    <Wifi className="w-3.5 h-3.5" /> Smart NFC
                   </button>
                 </div>
 
@@ -1408,9 +975,19 @@ export const StorePaymentSection: React.FC = () => {
                     )}
 
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                        ID Mãe (6 dígitos), @username ou Telefone (9 dígitos)
-                      </label>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="block text-xs font-bold text-slate-700">
+                          ID Mãe (6 dígitos), @username, Telefone ou QR
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setQrScannerOpen(true)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition"
+                        >
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>Ler QR</span>
+                        </button>
+                      </div>
                       <div className="flex gap-2">
                         <div className="flex-1">
                           <RecipientAutocompleteInput
@@ -1427,9 +1004,17 @@ export const StorePaymentSection: React.FC = () => {
                         </div>
                         <button
                           type="button"
+                          onClick={() => setQrScannerOpen(true)}
+                          className="px-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1 transition"
+                          title="Ler QR Code"
+                        >
+                          <QrCode className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={handleLookupSeller}
                           disabled={lookupLoading}
-                          className="px-4 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1 transition"
+                          className="px-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1 transition"
                           title="Verificar destinatário"
                         >
                           <Search className="w-4 h-4" />
@@ -1573,7 +1158,13 @@ export const StorePaymentSection: React.FC = () => {
                           <span className="text-[11px] text-rose-200 px-3">Saldo devolvido</span>
                         </div>
                       ) : (
-                        <MinimalQRCode payload={activeToken.qr_payload} />
+                        <KeshQRCode
+                          value={
+                            activeToken.qr_payload ||
+                            `KESH:${activeToken.token_code}:${activeToken.amount_cents}`
+                          }
+                          size={184}
+                        />
                       )}
                     </div>
                     {cancelTokenNotice && (
@@ -1638,357 +1229,94 @@ export const StorePaymentSection: React.FC = () => {
                   </div>
                 )}
 
-                {/* Method C: Aproximação / Keshare Radar (Enviar) */}
-                {payMethod === 'radar' && (
-                  <div className="bg-slate-950 rounded-3xl p-6 text-center text-white space-y-5 relative overflow-hidden">
-                    {proximityReceipt && (
-                      <div className="p-4 rounded-2xl bg-emerald-500/15 border-2 border-emerald-400 text-left animate-kesh-pop space-y-1.5">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <p className="text-sm font-black text-emerald-300 flex items-center gap-1.5 tabular-nums">
-                            <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-                            Enviado! {formatMT(proximityReceipt.amount_cents)} MT
-                          </p>
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-black uppercase">
-                            <ShieldCheck className="w-3 h-3" />
-                            Handshake Verificado ✓
-                          </span>
-                        </div>
-                        <p className="text-xs text-emerald-100">
-                          Pago a <strong>{proximityReceipt.recipient_name}</strong>
-                          {proximityReceipt.recipient_role
-                            ? ` (${roleLabel(proximityReceipt.recipient_role)})`
-                            : ''}
-                        </p>
-                        {typeof proximityReceipt.new_sender_balance_cents === 'number' && (
-                          <p className="text-[11px] text-emerald-200/90 tabular-nums">
-                            Novo saldo:{' '}
-                            <strong>{formatMT(proximityReceipt.new_sender_balance_cents)} MT</strong>
-                          </p>
-                        )}
-                        {proximityReceipt.fingerprint && (
-                          <p className="font-mono text-[10px] bg-black/30 text-emerald-200 px-2.5 py-1 rounded-lg break-all">
-                            Fingerprint: {proximityReceipt.fingerprint}
-                          </p>
-                        )}
-                      </div>
-                    )}
-
-                    <div className="relative flex items-center justify-center h-36">
-                      {radarActive && (
-                        <>
-                          <span className="absolute w-24 h-24 rounded-full border-2 border-emerald-400/70 animate-kesh-radar" />
-                          <span className="absolute w-24 h-24 rounded-full border-2 border-emerald-400/50 animate-kesh-radar-delay-1" />
-                          <span className="absolute w-24 h-24 rounded-full border-2 border-amber-300/40 animate-kesh-radar-delay-2" />
-                        </>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRadarActive((v) => !v);
-                          if (radarActive) setNearbyReceivers([]);
-                        }}
-                        className={`relative z-10 w-24 h-24 rounded-full flex flex-col items-center justify-center shadow-2xl transition-all active:scale-95 ${
-                          radarActive
-                            ? 'bg-emerald-500 text-slate-950 shadow-emerald-500/40'
-                            : 'bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/40'
-                        }`}
-                      >
-                        <Wifi className="w-8 h-8 mb-0.5" />
-                        <span className="text-[10px] font-black uppercase">
-                          {radarActive ? 'Ativo' : 'Ativar'}
+                {/* Method C: Interface Partilhada Smart NFC 1:1 (Sem colisão em mercados densos) */}
+                {payMethod === 'nfc' && (
+                  <div className="bg-slate-950 rounded-3xl p-6 text-white space-y-4 border border-emerald-500/25 shadow-xl">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase tracking-wider">
+                          <Wifi className="w-3 h-3" /> Smart NFC 1:1 • Anti-Colisão
                         </span>
-                      </button>
-                    </div>
-                    <div>
-                      <p className="text-sm font-extrabold">
-                        {radarActive
-                          ? 'Radar ativo — Recetores próximos'
-                          : 'Keshare por Aproximação (Enviar)'}
-                      </p>
-                      <p className="text-xs text-slate-400 mt-1">
-                        {nfcSupported
-                          ? 'NFC disponível neste dispositivo. Escolha um recetor abaixo ou aproxime.'
-                          : 'Peça ao vendedor para ativar "Receber por NFC" em Receber (QR / NFC).'}
-                      </p>
-                    </div>
-
-                    {radarActive && (
-                      <div className="text-left space-y-2.5 max-h-64 overflow-y-auto pr-1">
-                        <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400 font-bold px-1">
-                          <span>Recetores Ativos ({nearbyReceivers.length})</span>
-                          <span className="flex items-center gap-1">
-                            <RefreshCw
-                              className={`w-3 h-3 ${
-                                radarLoading ? 'animate-spin text-emerald-400' : ''
-                              }`}
-                            />
-                            3s
-                          </span>
-                        </div>
-                        {nearbyReceivers.length === 0 ? (
-                          <div className="p-4 rounded-2xl bg-white/5 border border-white/10 text-center text-xs text-slate-400">
-                            A aguardar alguém próximo ativar o radar de receção...
-                          </div>
-                        ) : (
-                          nearbyReceivers.map((r, idx) => {
-                            const sid = r.session_id || r.id || `recv-${idx}`;
-                            const suggested =
-                              r.expected_amount_cents ??
-                              r.suggested_amount_cents ??
-                              r.amount_cents ??
-                              0;
-                            const isSending = sendingToSessionId === sid;
-                            return (
-                              <div
-                                key={sid}
-                                className="p-3.5 rounded-2xl bg-white/10 border border-emerald-400/25 flex items-center justify-between gap-3"
-                              >
-                                <div className="min-w-0">
-                                  <p className="text-sm font-extrabold text-white truncate">
-                                    {r.display_name}
-                                  </p>
-                                  <p className="text-[11px] text-emerald-300 font-semibold truncate tabular-nums">
-                                    {roleLabel(r.role)}
-                                    {suggested > 0 ? ` • Sugerido: ${formatMT(suggested)} MT` : ''}
-                                  </p>
-                                  {r.purpose && (
-                                    <p className="text-[10px] text-slate-400 truncate mt-0.5">
-                                      {r.purpose}
-                                    </p>
-                                  )}
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={isSending}
-                                  onClick={() => handleSendProximity(r)}
-                                  className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shrink-0 disabled:opacity-50 transition"
-                                >
-                                  {isSending ? 'A enviar...' : 'Enviar'}
-                                </button>
-                              </div>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPayMethod('code');
-                        setRadarActive(false);
-                      }}
-                      className="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold transition"
-                    >
-                      Usar Código / @user
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Tela Animada de Scan de Envio NFC */}
-          {sendScanSession && (
-            <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
-              <div className="w-full max-w-md bg-slate-900 text-white rounded-3xl p-6 sm:p-8 border border-emerald-500/30 shadow-2xl space-y-5 text-center">
-                {sendScanSession.status === 'COMPLETED' ? (
-                  <div className="space-y-3 animate-kesh-pop">
-                    <CheckCircle2 className="w-16 h-16 text-emerald-400 mx-auto" />
-                    <h3 className="text-xl font-black text-emerald-300">
-                      Envio NFC Concluído!
-                    </h3>
-                    <p className="text-3xl font-black text-white tabular-nums">
-                      -{formatMT(sendScanSession.amount_cents || 0)}{' '}
-                      <span className="text-base text-emerald-300">MT</span>
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setSendScanSession(null)}
-                      className="w-full py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
-                    >
-                      Concluir
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-black uppercase tracking-wider">
-                      <Wifi className="w-3.5 h-3.5 animate-pulse" /> A Enviar por NFC
-                    </div>
-                    <p className="text-3xl font-black text-white tabular-nums">
-                      {formatMT(sendScanSession.amount_cents || 0)}{' '}
-                      <span className="text-base text-emerald-400">MT</span>
-                    </p>
-                    <p className="text-xs text-slate-300">
-                      A procurar dispositivo para receber... O recetor também pode aceitar em <strong>Receber (QR / NFC)</strong>.
-                    </p>
-
-                    <div className="relative flex items-center justify-center h-36">
-                      <span className="absolute w-24 h-24 rounded-full border-2 border-emerald-400/70 animate-kesh-radar" />
-                      <span className="absolute w-24 h-24 rounded-full border-2 border-emerald-400/50 animate-kesh-radar-delay-1" />
-                      <span className="absolute w-24 h-24 rounded-full border-2 border-amber-300/40 animate-kesh-radar-delay-2" />
-                      <div className="relative z-10 w-20 h-20 rounded-full bg-emerald-500 text-slate-950 flex flex-col items-center justify-center shadow-lg shadow-emerald-500/40">
-                        <Send className="w-7 h-7" />
-                        <span className="text-[9px] font-black uppercase mt-0.5">Scan</span>
-                      </div>
-                    </div>
-
-                    {nearbyReceivers.length > 0 && (
-                      <div className="space-y-2 text-left">
-                        <p className="text-[10px] font-bold uppercase text-emerald-300">
-                          Recetor detetado — toque para concluir:
+                        <h3 className="text-base font-black">
+                          Aproximação Descartável (&lt; 5s Tap)
+                        </h3>
+                        <p className="text-xs text-slate-400 leading-relaxed">
+                          Funciona entre Clientes (C2C), Lojas e Agentes. Cada sessão é 1-para-1 com código 4D/QR efémero e desaparece instantaneamente ao fechar.
                         </p>
-                        {nearbyReceivers.map((r) => {
-                          const rsid = r.id || r.session_id || '';
-                          return (
-                            <button
-                              key={rsid}
-                              type="button"
-                              onClick={() => {
-                                setSendScanSession(null);
-                                void handleSendProximity(r);
-                              }}
-                              className="w-full p-3 rounded-2xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 flex items-center justify-between transition"
-                            >
-                              <span className="text-xs font-bold text-white">{r.display_name}</span>
-                              <span className="px-3 py-1 rounded-xl bg-emerald-500 text-slate-950 text-[11px] font-black">
-                                Enviar Agora
-                              </span>
-                            </button>
-                          );
-                        })}
                       </div>
-                    )}
+                    </div>
 
-                    <button
-                      type="button"
-                      onClick={handleCancelSendScan}
-                      className="w-full py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/30 text-xs font-black flex items-center justify-center gap-2 transition"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      Cancelar Envio
-                    </button>
+                    <div className="space-y-2.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openSmartNfcModal({
+                            tab: 'tap',
+                            prefillAmountMT: payAmountStr !== '0' ? payAmountStr : undefined,
+                            prefillPurpose: payPurpose,
+                          })
+                        }
+                        className="w-full p-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white text-left flex items-center justify-between gap-3 shadow-lg transition"
+                      >
+                        <div>
+                          <p className="text-sm font-black">1. Pagar Cobrança / Tap NFC</p>
+                          <p className="text-[11px] text-emerald-100/90 mt-0.5">
+                            Aproxime para receber popup de PIN ou digite o Código 4D do caixa/amigo.
+                          </p>
+                        </div>
+                        <ArrowUpRight className="w-5 h-5 shrink-0" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openSmartNfcModal({
+                            tab: 'charge',
+                            prefillAmountMT: payAmountStr !== '0' ? payAmountStr : undefined,
+                            prefillPurpose: payPurpose,
+                          })
+                        }
+                        className="w-full p-4 rounded-2xl bg-white/10 hover:bg-white/15 border border-amber-400/30 text-white text-left flex items-center justify-between gap-3 transition"
+                      >
+                        <div>
+                          <p className="text-sm font-black text-amber-300">
+                            2. Cobrar {Number(payAmountStr || '0').toLocaleString('pt-MZ')} MT por NFC
+                          </p>
+                          <p className="text-[11px] text-slate-300 mt-0.5">
+                            Crie uma cobrança de valor fixo (C2C, Agente ou Loja) para a outra pessoa aprovar com PIN.
+                          </p>
+                        </div>
+                        <Wifi className="w-5 h-5 text-amber-300 shrink-0" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openSmartNfcModal({
+                            tab: 'receive',
+                            prefillPurpose: payPurpose,
+                          })
+                        }
+                        className="w-full p-3.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-left flex items-center justify-between gap-3 transition"
+                      >
+                        <div>
+                          <p className="text-xs font-extrabold">3. Receber Valor Aberto por NFC</p>
+                          <p className="text-[11px] text-slate-400">
+                            Gere um código Tap 4D descartável para quem envia escolher o valor.
+                          </p>
+                        </div>
+                        <ArrowDownLeft className="w-4 h-4 text-emerald-400 shrink-0" />
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
             </div>
           )}
 
-          {/* Tela Dedicada de Espera / Confirmação NFC (Receção) */}
-          {(receiveModalOpen || receiveSession?.status === 'COMPLETED') && (
-            <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-4">
-              <div className="w-full max-w-md bg-slate-900 text-white rounded-3xl p-6 sm:p-8 border border-emerald-500/30 shadow-2xl space-y-5 text-center">
-                {receiveSession?.status === 'COMPLETED' ? (
-                  <div className="space-y-3 animate-kesh-pop">
-                    <CheckCircle2 className="w-16 h-16 text-emerald-400 mx-auto" />
-                    <h3 className="text-xl font-black text-emerald-300">
-                      Pagamento NFC Recebido!
-                    </h3>
-                    <p className="text-3xl font-black text-white tabular-nums">
-                      +
-                      {formatMT(
-                        receiveSession.received_amount_cents ??
-                          receiveSession.amount_cents ??
-                          receiveSession.expected_amount_cents ??
-                          0
-                      )}{' '}
-                      <span className="text-base text-emerald-300">MT</span>
-                    </p>
-                    {receiveSession.sender_name && (
-                      <p className="text-sm text-emerald-100">
-                        De: <strong>{receiveSession.sender_name}</strong>
-                      </p>
-                    )}
-                    {(receiveSession.fingerprint || receiveSession.tx_fingerprint) && (
-                      <p className="font-mono text-[11px] bg-black/40 text-emerald-200 px-3 py-1.5 rounded-xl break-all">
-                        {receiveSession.fingerprint || receiveSession.tx_fingerprint}
-                      </p>
-                    )}
-                    <div className="flex gap-2.5 pt-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReceiveSession(null);
-                          setReceiveRadarActive(false);
-                        }}
-                        className="flex-1 py-3 rounded-2xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition"
-                      >
-                        Fechar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReceiveSession(null);
-                          void handleToggleReceiveRadar();
-                        }}
-                        className="flex-1 py-3 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
-                      >
-                        Nova Receção
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-[11px] font-black uppercase tracking-wider">
-                      <Wifi className="w-3.5 h-3.5 animate-pulse" /> Aguardar Pagamento NFC
-                    </div>
-                    <h3 className="text-lg font-black">
-                      O seu dispositivo está visível no radar
-                    </h3>
-                    {receiveSession?.session_code && (
-                      <p className="font-mono text-2xl font-black tracking-widest text-emerald-400">
-                        {receiveSession.session_code}
-                      </p>
-                    )}
-                    {(receiveSession?.amount_cents || receiveSession?.expected_amount_cents) ? (
-                      <p className="text-sm font-bold text-slate-200 tabular-nums">
-                        Valor esperado:{' '}
-                        {formatMT(
-                          receiveSession.amount_cents || receiveSession.expected_amount_cents || 0
-                        )}{' '}
-                        MT
-                      </p>
-                    ) : (
-                      <p className="text-xs text-slate-400">
-                        O emissor pode definir o valor ao selecionar a sua conta em Enviar → NFC.
-                      </p>
-                    )}
-
-                    <div className="relative flex items-center justify-center h-36">
-                      <span className="absolute w-24 h-24 rounded-full border-2 border-emerald-400/70 animate-kesh-radar" />
-                      <span className="absolute w-24 h-24 rounded-full border-2 border-emerald-400/50 animate-kesh-radar-delay-1" />
-                      <span className="absolute w-24 h-24 rounded-full border-2 border-amber-300/40 animate-kesh-radar-delay-2" />
-                      <div className="relative z-10 w-20 h-20 rounded-full bg-emerald-500 text-slate-950 flex flex-col items-center justify-center shadow-lg shadow-emerald-500/40">
-                        <Wifi className="w-8 h-8" />
-                        <span className="text-[10px] font-black uppercase">Visível</span>
-                      </div>
-                    </div>
-
-                    <p className="text-[11px] text-slate-400 flex items-center justify-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-emerald-400" />
-                      Sessão ativa por 3 minutos • Atualização automática
-                    </p>
-
-                    <button
-                      type="button"
-                      onClick={handleToggleReceiveRadar}
-                      className="w-full py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/30 text-xs font-black flex items-center justify-center gap-2 transition"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      Cancelar e Voltar
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* ==================== MODE 2: RECEBER (QR DINÂMICO 120s + RADAR NFC BIDIRECIONAL) ==================== */}
+          {/* ==================== MODE 2: RECEBER (QR DINÂMICO 120s PURO — SEPARADO DO NFC) ==================== */}
           {mode === 'myqr' && (
             <div className="max-w-md mx-auto text-center space-y-5 animate-kesh-pop">
-              {(user?.role === 'AGENT_POS' ||
-                user?.role === 'MERCHANT_ADMIN' ||
-                user?.role === 'SUPER_ADMIN') && <NfcChargeTerminal />}
               <div className="kesh-voucher-ticket rounded-3xl p-7 shadow-lg space-y-4">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold">
@@ -2022,12 +1350,12 @@ export const StorePaymentSection: React.FC = () => {
                     {user?.full_name || user?.username}
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    QR Dinâmico renovado a cada 2 minutos para receber Kesh na hora
+                    QR Dinâmico ISO renovado a cada 2 minutos para receber Kesh na hora
                   </p>
                 </div>
 
-                <div className="flex justify-center animate-kesh-float">
-                  <MinimalQRCode payload={myQrPayload} sizePx={200} />
+                <div className="flex justify-center">
+                  <KeshQRCode value={myQrPayload} size={208} />
                 </div>
 
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 flex items-center justify-between">
@@ -2059,165 +1387,22 @@ export const StorePaymentSection: React.FC = () => {
                 </a>
               </div>
 
-              {/* Aproximação (Receber) — Radar Bidirecional (100% preservado e proeminente) */}
-              <div className="bg-slate-950 text-white rounded-3xl p-6 shadow-xl border border-emerald-500/25 space-y-4">
-                <div className="text-center space-y-1">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black uppercase tracking-wider">
-                    <Wifi className="w-3 h-3" /> Radar de Receção
-                  </span>
-                  <h4 className="text-base font-black">Receber por NFC</h4>
+              <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-900 text-white px-4 py-3 text-left">
+                <div>
+                  <p className="text-xs font-extrabold">Prefere cobrar ou receber por aproximação?</p>
                   <p className="text-[11px] text-slate-400">
-                    C2C, C2B, B2C e B2B: clientes, agentes e lojas podem transferir ou depositar em &ldquo;Enviar → NFC / Aproximar&rdquo;.
+                    Use a central Smart NFC 1:1 separada (sem ativar sessões em segundo plano).
                   </p>
                 </div>
-
-                {receiveSession?.status === 'COMPLETED' ? (
-                  <div className="p-5 rounded-2xl bg-emerald-500/20 border-2 border-emerald-400 text-center space-y-2 animate-kesh-pop">
-                    <CheckCircle2 className="w-12 h-12 text-emerald-400 mx-auto" />
-                    <p className="text-base font-black text-emerald-300">
-                      Recebeste Pagamento por Aproximação!
-                    </p>
-                    <p className="text-2xl font-black text-white tabular-nums">
-                      +
-                      {formatMT(
-                        receiveSession.received_amount_cents ??
-                          receiveSession.amount_cents ??
-                          receiveSession.expected_amount_cents ??
-                          0
-                      )}{' '}
-                      <span className="text-sm text-emerald-300">MT</span>
-                    </p>
-                    {receiveSession.sender_name && (
-                      <p className="text-xs text-emerald-100">
-                        De: <strong>{receiveSession.sender_name}</strong>
-                      </p>
-                    )}
-                    {(receiveSession.fingerprint || receiveSession.tx_fingerprint) && (
-                      <p className="font-mono text-[10px] bg-black/30 text-emerald-200 px-2.5 py-1 rounded-lg break-all">
-                        Fingerprint: {receiveSession.fingerprint || receiveSession.tx_fingerprint}
-                      </p>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReceiveSession(null);
-                        setReceiveRadarActive(false);
-                      }}
-                      className="mt-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition"
-                    >
-                      Ativar Nova Receção
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-left">
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                          Valor Esperado (MT, opcional)
-                        </label>
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          value={receiveAmountStr}
-                          onChange={(e) => setReceiveAmountStr(e.target.value)}
-                          placeholder="Ex: 150"
-                          disabled={receiveRadarActive}
-                          className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white tabular-nums placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                          Motivo (opcional)
-                        </label>
-                        <input
-                          type="text"
-                          value={receivePurpose}
-                          onChange={(e) => setReceivePurpose(e.target.value)}
-                          placeholder="Ex: Banca / Serviço"
-                          disabled={receiveRadarActive}
-                          className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 disabled:opacity-60"
-                        />
-                      </div>
-                    </div>
-
-                    {receiveRadarActive && (
-                      <div className="relative flex items-center justify-center h-28">
-                        <span className="absolute w-20 h-20 rounded-full border-2 border-emerald-400/70 animate-kesh-radar" />
-                        <span className="absolute w-20 h-20 rounded-full border-2 border-emerald-400/50 animate-kesh-radar-delay-1" />
-                        <span className="absolute w-20 h-20 rounded-full border-2 border-amber-300/40 animate-kesh-radar-delay-2" />
-                        <div className="relative z-10 w-16 h-16 rounded-full bg-emerald-500 text-slate-950 flex flex-col items-center justify-center shadow-lg shadow-emerald-500/40">
-                          <Wifi className="w-6 h-6" />
-                          <span className="text-[9px] font-black uppercase">Visível</span>
-                        </div>
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => setReceiveModalOpen(true)}
-                      className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-emerald-300 text-xs font-bold transition"
-                    >
-                      Abrir Tela de Espera NFC
-                    </button>
-
-                    {incomingSendOffers.length > 0 && (
-                      <div className="space-y-2 text-left">
-                        <p className="text-[11px] font-black uppercase text-emerald-300">
-                          Pagamentos a chegar agora:
-                        </p>
-                        {incomingSendOffers.map((offer) => {
-                          const oid = offer.id || offer.session_id || '';
-                          return (
-                            <div
-                              key={oid}
-                              className="p-3 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-between gap-2"
-                            >
-                              <div className="min-w-0">
-                                <p className="text-xs font-bold text-white truncate">
-                                  {offer.display_name}
-                                </p>
-                                <p className="text-[11px] text-emerald-200 font-black tabular-nums">
-                                  +{formatMT(offer.amount_cents || 0)} MT
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                disabled={acceptingSendId === oid}
-                                onClick={() => void handleAcceptSendOffer(offer)}
-                                className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shrink-0 transition disabled:opacity-50"
-                              >
-                                {acceptingSendId === oid ? 'A receber...' : 'Receber'}
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={handleToggleReceiveRadar}
-                      disabled={receiveLoading}
-                      className={`w-full py-3.5 rounded-2xl text-xs font-black flex items-center justify-center gap-2 shadow-lg transition disabled:opacity-50 ${
-                        receiveRadarActive
-                          ? 'bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40'
-                          : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/25'
-                      }`}
-                    >
-                      <Wifi className="w-4 h-4" />
-                      {receiveLoading
-                        ? 'A ligar radar...'
-                        : receiveRadarActive
-                        ? 'Visível para Receber (Toque para parar)'
-                        : 'Receber por NFC'}
-                    </button>
-                  </>
-                )}
+                <button
+                  type="button"
+                  onClick={() => openSmartNfcModal({ tab: 'charge' })}
+                  className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shrink-0 flex items-center gap-1.5 transition"
+                >
+                  <Wifi className="w-3.5 h-3.5" />
+                  <span>Smart NFC</span>
+                </button>
               </div>
-
-              <p className="text-[11px] text-slate-400">
-                Ideal para vendedores informais, bancas, chapas, mercados e recebimentos pessoais sem taxas de levantamento.
-              </p>
             </div>
           )}
 
@@ -2249,7 +1434,7 @@ export const StorePaymentSection: React.FC = () => {
                 </div>
               )}
 
-              <form onSubmit={handleConsumeToken} className="flex flex-col sm:flex-row gap-3 max-w-lg">
+              <form onSubmit={handleConsumeToken} className="flex flex-col sm:flex-row gap-3 max-w-xl">
                 <input
                   type="text"
                   value={consumeInput}
@@ -2258,6 +1443,14 @@ export const StorePaymentSection: React.FC = () => {
                   className="flex-1 px-4 py-3 rounded-2xl border border-slate-300 font-mono text-base tracking-widest tabular-nums"
                   required
                 />
+                <button
+                  type="button"
+                  onClick={() => setQrScannerOpen(true)}
+                  className="px-4 py-3 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition"
+                >
+                  <QrCode className="w-4 h-4 text-amber-300" />
+                  <span>Ler QR</span>
+                </button>
                 <button
                   type="submit"
                   disabled={submitting}
@@ -2384,46 +1577,19 @@ export const StorePaymentSection: React.FC = () => {
         </div>
       </div>
 
-      {/* 4-Digit Security PIN Confirmation Modal for Code Transfer & NFC Proximity Send */}
+      {/* 4-Digit Security PIN Confirmation Modal for Code / QR Transfer */}
       <PinConfirmModal
         isOpen={pendingPinIntent !== null}
-        title={
-          pendingPinIntent?.kind === 'CODE'
-            ? 'Autorizar Transferência Kesh'
-            : 'Autorizar Envio por NFC'
-        }
-        recipient={
-          pendingPinIntent?.kind === 'RADAR'
-            ? pendingPinIntent.receiver.display_name
-            : pendingPinIntent?.kind === 'SEND_OFFER'
-            ? 'Envio por Aproximação (NFC)'
-            : pendingPinIntent?.recipientLabel || ''
-        }
+        title="Autorizar Transferência Kesh"
+        recipient={pendingPinIntent?.recipientLabel || ''}
         amountCents={pendingPinIntent?.amountCents || 0}
         purpose={pendingPinIntent?.purpose || ''}
         pinType="SEND"
         token={token}
         onConfirmed={(verifiedPin) => {
           if (!pendingPinIntent) return;
-          if (pendingPinIntent.kind === 'CODE') {
-            return executePayBySellerCode(
-              pendingPinIntent.sellerCode,
-              pendingPinIntent.amountCents,
-              pendingPinIntent.purpose,
-              pendingPinIntent.idempKey,
-              verifiedPin
-            );
-          }
-          if (pendingPinIntent.kind === 'SEND_OFFER') {
-            return executeStartSendScan(
-              pendingPinIntent.amountCents,
-              pendingPinIntent.purpose,
-              verifiedPin
-            );
-          }
-          return executeSendProximity(
-            pendingPinIntent.receiver,
-            pendingPinIntent.sessionId,
+          return executePayBySellerCode(
+            pendingPinIntent.sellerCode,
             pendingPinIntent.amountCents,
             pendingPinIntent.purpose,
             pendingPinIntent.idempKey,
@@ -2431,6 +1597,13 @@ export const StorePaymentSection: React.FC = () => {
           );
         }}
         onClose={() => setPendingPinIntent(null)}
+      />
+
+      {/* Leitor Real de QR Code (Câmara + Imagem/Screenshot) */}
+      <KeshQRScannerModal
+        isOpen={qrScannerOpen}
+        onClose={() => setQrScannerOpen(false)}
+        onDetected={handleQrDetected}
       />
     </div>
   );

@@ -106,6 +106,7 @@ type RegisterUserParams struct {
 	Email       string `json:"email"`
 	PhoneNumber string `json:"phone_number"`
 	Password    string `json:"password"`
+	Pin         string `json:"pin"`
 	BINumber    string `json:"bi_number"`
 	BirthDate   string `json:"birth_date"`
 	Role        string `json:"role"` // CONSUMER, MERCHANT_ADMIN, AGENT_POS
@@ -494,6 +495,14 @@ func (s *AuthService) RegisterUser(ctx context.Context, p RegisterUserParams, ip
 		return nil, err
 	}
 
+	var txPinHash string
+	cleanPin := strings.TrimSpace(p.Pin)
+	if len(cleanPin) == 4 && cleanPin[0] >= '0' && cleanPin[0] <= '9' && cleanPin[1] >= '0' && cleanPin[1] <= '9' && cleanPin[2] >= '0' && cleanPin[2] <= '9' && cleanPin[3] >= '0' && cleanPin[3] <= '9' {
+		if hp, pinErr := bcrypt.GenerateFromPassword([]byte(cleanPin), bcrypt.DefaultCost); pinErr == nil {
+			txPinHash = string(hp)
+		}
+	}
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -502,10 +511,10 @@ func (s *AuthService) RegisterUser(ctx context.Context, p RegisterUserParams, ip
 
 	var newUserID string
 	err = tx.QueryRow(ctx, `
-		INSERT INTO users (username, kesh_id, full_name, email, phone_number, password_hash, bi_number, birth_date, role, status, review_status, review_requested_at)
-		VALUES (NULLIF($1, ''), $2, $3, NULLIF($4, ''), $5, $6, NULLIF($7, ''), NULLIF($8, ''), $9, 'ACTIVE', 'PENDING', NOW())
+		INSERT INTO users (username, kesh_id, full_name, email, phone_number, password_hash, tx_pin_hash, bi_number, birth_date, role, status, review_status, review_requested_at)
+		VALUES (NULLIF($1, ''), $2, $3, NULLIF($4, ''), $5, $6, NULLIF($7, ''), NULLIF($8, ''), NULLIF($9, ''), $10, 'ACTIVE', 'PENDING', NOW())
 		RETURNING id
-	`, p.Username, keshID, p.FullName, p.Email, p.PhoneNumber, string(hashPw), p.BINumber, p.BirthDate, p.Role).Scan(&newUserID)
+	`, p.Username, keshID, p.FullName, p.Email, p.PhoneNumber, string(hashPw), txPinHash, p.BINumber, p.BirthDate, p.Role).Scan(&newUserID)
 	if err != nil {
 		if strings.Contains(err.Error(), "users_email_key") {
 			return nil, errors.New("este email já se encontra registado")

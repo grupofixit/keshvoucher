@@ -33,6 +33,7 @@ import { PayBillDemoSection } from '../components/PayBillDemoSection';
 import { GroupsSection } from '../components/GroupsSection';
 import { EscrowP2PSection } from '../components/EscrowP2PSection';
 import { AccountReviewPanel } from '../components/AccountReviewPanel';
+import { openSmartNfcModal } from '../components/nfc/useSmartNfcSession';
 import { InfoTip } from '../components/InfoTip';
 import { RefreshCw } from 'lucide-react';
 
@@ -155,9 +156,60 @@ function PortalContent() {
     setActiveTab('docs');
   };
 
-  // Garantir que a aba inicial seja Início (Home) para consumidores, ou o hub operacional da role
+  // Capturar deep-links de QR Code e WhatsApp (?redeem_pin=, ?pay_qr=, ?tap=) mesmo antes do login
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const redeemPin = params.get('redeem_pin') || params.get('pin');
+      const payQr = params.get('pay_qr');
+      const tapCode = params.get('tap');
+      let touched = false;
+
+      if (redeemPin && redeemPin.trim()) {
+        sessionStorage.setItem('kesh_prefill_redeem_pin', redeemPin.trim());
+        sessionStorage.setItem('kesh_pending_deeplink_tab', 'cashin');
+        touched = true;
+      }
+      if (payQr && payQr.trim()) {
+        sessionStorage.setItem('kesh_prefill_recipient', payQr.trim());
+        sessionStorage.setItem('kesh_pending_deeplink_tab', 'storepay');
+        touched = true;
+      }
+      if (tapCode && tapCode.trim()) {
+        sessionStorage.setItem('kesh_pending_tap_code', tapCode.trim());
+        touched = true;
+      }
+
+      if (touched) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    } catch {
+      // ignore URL parse issues
+    }
+  }, []);
+
+  // Garantir que a aba inicial seja Início (Home) para consumidores, ou processar deep-link pendente após autenticação
   useEffect(() => {
     if (!user) return;
+    try {
+      const pendingTab = sessionStorage.getItem('kesh_pending_deeplink_tab') as TabType | null;
+      if (pendingTab) {
+        sessionStorage.removeItem('kesh_pending_deeplink_tab');
+        setActiveTab(pendingTab);
+        return;
+      }
+      const pendingTap = sessionStorage.getItem('kesh_pending_tap_code');
+      if (pendingTap) {
+        sessionStorage.removeItem('kesh_pending_tap_code');
+        setTimeout(() => {
+          openSmartNfcModal({ tab: 'tap', prefillTapCode: pendingTap });
+        }, 120);
+      }
+    } catch {
+      // ignore storage errors
+    }
+
     const role = user.role || 'CONSUMER';
     if (role === 'AGENT_POS' && activeTab === 'backoffice') {
       setActiveTab('agent');

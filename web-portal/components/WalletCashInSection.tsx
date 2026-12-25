@@ -7,6 +7,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
 import { API_BASE_URL, formatMT, generateIdempotencyKey } from '../lib/api';
+import { KeshQRCode } from './qr/KeshQRCode';
+import { KeshQRScannerModal, ParsedKeshQrIntent } from './qr/KeshQRScannerModal';
 import {
   ArrowDownCircle,
   Smartphone,
@@ -22,6 +24,7 @@ import {
   Layers,
   Plus,
   Trash2,
+  QrCode,
 } from 'lucide-react';
 
 interface TopupOrder {
@@ -73,6 +76,7 @@ export const WalletCashInSection: React.FC = () => {
 
   // Form voucher cash-in
   const [pin, setPin] = useState('');
+  const [qrOpen, setQrOpen] = useState(false);
 
   // Form merge multiple KeshPins (2 to 5)
   const [mergePins, setMergePins] = useState<string[]>(['', '']);
@@ -124,6 +128,29 @@ export const WalletCashInSection: React.FC = () => {
   useEffect(() => {
     loadHistory();
   }, [loadHistory]);
+
+  // Pre-fill KeshPin quando o utilizador abre um link ?redeem_pin= do WhatsApp ou escaneia um QR
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const prefillPin = sessionStorage.getItem('kesh_prefill_redeem_pin');
+      if (prefillPin && prefillPin.trim()) {
+        sessionStorage.removeItem('kesh_prefill_redeem_pin');
+        const digits = prefillPin.replace(/\D/g, '').slice(0, 16);
+        if (digits) {
+          const parts = digits.match(/.{1,4}/g);
+          setMode('voucher');
+          setPin(parts ? parts.join('-') : digits);
+          setFeedback({
+            type: 'success',
+            text: 'KeshPin carregado automaticamente do link/QR! Clique em "Depositar na Minha Carteira" para creditar os fundos.',
+          });
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const handleInitiateProviderTopup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -564,25 +591,45 @@ export const WalletCashInSection: React.FC = () => {
           ) : mode === 'voucher' ? (
             <form onSubmit={handleVoucherTopup} className="space-y-4 max-w-lg">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  KeshPin de 16 Dígitos
-                </label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    KeshPin de 16 Dígitos
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setQrOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Ler QR do Talão / Presente</span>
+                  </button>
+                </div>
                 <input
                   type="text"
                   value={pin}
-                  onChange={(e) => setPin(e.target.value)}
+                  onChange={(e) => setPin(formatPinInput(e.target.value))}
                   placeholder="XXXX-XXXX-XXXX-XXXX"
                   className="w-full px-4 py-3 rounded-xl border border-slate-300 text-base font-mono tracking-widest focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   required
                 />
               </div>
-              <button
-                type="submit"
-                disabled={submitting}
-                className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold shadow-md transition"
-              >
-                {submitting ? 'A validar...' : 'Depositar na Minha Carteira'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs sm:text-sm font-bold shadow-md transition"
+                >
+                  {submitting ? 'A validar...' : 'Depositar na Minha Carteira'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQrOpen(true)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 transition"
+                >
+                  <QrCode className="w-4 h-4 text-amber-300" />
+                  <span>Escanear QR</span>
+                </button>
+              </div>
             </form>
           ) : (
             <form onSubmit={handleMergeVouchers} className="space-y-5 max-w-2xl">
@@ -764,40 +811,62 @@ export const WalletCashInSection: React.FC = () => {
               </div>
 
               {convertedPin && (
-                <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-300 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-extrabold uppercase text-emerald-800">
-                      KeshPin Gerado ({formatMT(convertedPin.amount_cents)} MT)
-                    </span>
-                    <span className="text-[11px] font-mono text-emerald-700">
-                      {convertedPin.serial_number}
-                    </span>
-                  </div>
-                  <p className="text-xl sm:text-2xl font-mono font-black text-slate-950 tracking-widest">
-                    {convertedPin.pin}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await navigator.clipboard.writeText(convertedPin.pin);
-                        setCopiedConvertedPin(true);
-                        setTimeout(() => setCopiedConvertedPin(false), 1800);
-                      }}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
-                    >
-                      {copiedConvertedPin ? 'Copiado ✓' : 'Copiar PIN'}
-                    </button>
-                    <a
-                      href={`https://wa.me/?text=${encodeURIComponent(
-                        `KeshPin (${formatMT(convertedPin.amount_cents)} MT): ${convertedPin.pin} | Série: ${convertedPin.serial_number}`
+                <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-300 flex flex-col sm:flex-row items-center gap-4">
+                  <div className="shrink-0">
+                    <KeshQRCode
+                      value={`${
+                        typeof window !== 'undefined'
+                          ? window.location.origin
+                          : 'https://kesh.grupofixit.co.mz'
+                      }/?redeem_pin=${encodeURIComponent(
+                        convertedPin.pin.replace(/\D/g, '')
                       )}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition"
-                    >
-                      WhatsApp
-                    </a>
+                      size={108}
+                    />
+                  </div>
+                  <div className="flex-1 space-y-2 text-center sm:text-left">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[11px] font-extrabold uppercase text-emerald-800">
+                        KeshPin Gerado ({formatMT(convertedPin.amount_cents)} MT)
+                      </span>
+                      <span className="text-[11px] font-mono text-emerald-700">
+                        {convertedPin.serial_number}
+                      </span>
+                    </div>
+                    <p className="text-xl sm:text-2xl font-mono font-black text-slate-950 tracking-widest">
+                      {convertedPin.pin}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(convertedPin.pin);
+                          setCopiedConvertedPin(true);
+                          setTimeout(() => setCopiedConvertedPin(false), 1800);
+                        }}
+                        className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition"
+                      >
+                        {copiedConvertedPin ? 'Copiado ✓' : 'Copiar PIN'}
+                      </button>
+                      <a
+                        href={`https://wa.me/?text=${encodeURIComponent(
+                          `Recebeste um KeshPin de ${formatMT(convertedPin.amount_cents)} MT!\nPIN: ${
+                            convertedPin.pin
+                          }\nSérie: ${convertedPin.serial_number}\nResgatar agora: ${
+                            typeof window !== 'undefined'
+                              ? window.location.origin
+                              : 'https://kesh.grupofixit.co.mz'
+                          }/?redeem_pin=${encodeURIComponent(
+                            convertedPin.pin.replace(/\D/g, '')
+                          )}`
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-xs font-bold transition"
+                      >
+                        Enviar PIN + Link no WhatsApp
+                      </a>
+                    </div>
                   </div>
                 </div>
               )}
@@ -931,6 +1000,29 @@ export const WalletCashInSection: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Leitor de QR Code para KeshPin (Talão POS / Gift Voucher) */}
+      <KeshQRScannerModal
+        isOpen={qrOpen}
+        onClose={() => setQrOpen(false)}
+        title="Ler QR do KeshPin / Presente"
+        subtitle="Aponte a câmara ao QR do talão do Agente ou Gift Voucher, ou carregue uma captura de ecrã."
+        onDetected={(intent: ParsedKeshQrIntent) => {
+          if (intent.kind === 'REDEEM_PIN') {
+            setMode('voucher');
+            setPin(formatPinInput(intent.pin));
+            setFeedback({
+              type: 'success',
+              text: 'QR lido com sucesso! Confirme clicando em "Depositar na Minha Carteira".',
+            });
+          } else {
+            setFeedback({
+              type: 'error',
+              text: 'Este QR não corresponde a um KeshPin de depósito. Use "Pagar / Transferir" para QRs de pagamento.',
+            });
+          }
+        }}
+      />
     </div>
   );
 };

@@ -48,8 +48,12 @@ type HandshakeTransferResult struct {
 type ProximitySession struct {
 	ID                  string    `json:"id"`
 	SessionCode         string    `json:"session_code"`
+	TapCode             string    `json:"tap_code,omitempty"`
+	EphemeralToken      string    `json:"ephemeral_token,omitempty"`
 	UserID              string    `json:"user_id"`
 	WalletID            string    `json:"wallet_id"`
+	TargetUserID        *string   `json:"target_user_id,omitempty"`
+	TargetWalletID      *string   `json:"target_wallet_id,omitempty"`
 	DisplayName         string    `json:"display_name"`
 	OperatorName        string    `json:"operator_name,omitempty"`
 	Role                string    `json:"role"`
@@ -542,25 +546,38 @@ func (s *TopupService) StartProximityReceive(ctx context.Context, userID, wallet
 	}
 	purpose = strings.TrimSpace(purpose)
 
-	// Cancelar sessões RECEIVE WAITING anteriores do mesmo utilizador (não afeta cobranças CHARGE/SEND)
+	// Verificar se NFC Tap está ativado no perfil do utilizador
+	var nfcEnabled bool
+	_ = s.pool.QueryRow(ctx, `SELECT COALESCE(nfc_tap_enabled, TRUE) FROM users WHERE id = $1::UUID`, userID).Scan(&nfcEnabled)
+	if !nfcEnabled {
+		return nil, errors.New("NFC / Aproximação está desativado no seu Perfil & Segurança")
+	}
+
+	// Cancelar sessões RECEIVE / CARD_TAP WAITING anteriores do mesmo utilizador
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE proximity_sessions
 		SET status = 'CANCELLED'
-		WHERE user_id = $1 AND mode = 'RECEIVE' AND status = 'WAITING'
+		WHERE user_id = $1::UUID AND mode IN ('RECEIVE', 'CARD_TAP') AND status IN ('WAITING', 'PAIRED')
 	`, userID)
 
-	expiresAt := time.Now().UTC().Add(3 * time.Minute)
+	expiresAt := time.Now().UTC().Add(90 * time.Second)
 	var ps ProximitySession
 	var err error
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < 8; attempt++ {
 		code := generateProximitySessionCode()
+		tapCode := s.generateUniqueTapCode4D(ctx)
+		ephem := generateEphemeralTapToken()
 		err = s.pool.QueryRow(ctx, `
 			INSERT INTO proximity_sessions (
-				session_code, user_id, wallet_id, display_name, role, mode, amount_cents, purpose, status, expires_at
-			) VALUES ($1, $2, $3, $4, $5, 'RECEIVE', $6, $7, 'WAITING', $8)
-			RETURNING id, session_code, user_id, wallet_id, display_name, role, mode, amount_cents, COALESCE(purpose,''), status, matched_tx_id, expires_at, created_at
-		`, code, userID, walletID, displayName, role, amountCents, purpose, expiresAt).Scan(
-			&ps.ID, &ps.SessionCode, &ps.UserID, &ps.WalletID, &ps.DisplayName,
+				session_code, tap_code, ephemeral_token, user_id, wallet_id, display_name,
+				role, mode, amount_cents, purpose, status, last_heartbeat_at, expires_at
+			) VALUES ($1, $2, $3, $4::UUID, $5::UUID, $6, $7, 'RECEIVE', $8, $9, 'WAITING', NOW(), $10)
+			RETURNING id, session_code, COALESCE(tap_code,''), COALESCE(ephemeral_token,''),
+			          user_id, wallet_id, display_name, role, mode, amount_cents, COALESCE(purpose,''),
+			          status, matched_tx_id, expires_at, created_at
+		`, code, tapCode, ephem, userID, walletID, displayName, role, amountCents, purpose, expiresAt).Scan(
+			&ps.ID, &ps.SessionCode, &ps.TapCode, &ps.EphemeralToken,
+			&ps.UserID, &ps.WalletID, &ps.DisplayName,
 			&ps.Role, &ps.Mode, &ps.AmountCents, &ps.Purpose, &ps.Status,
 			&ps.MatchedTxID, &ps.ExpiresAt, &ps.CreatedAt,
 		)
@@ -572,56 +589,14 @@ func (s *TopupService) StartProximityReceive(ctx context.Context, userID, wallet
 		return nil, fmt.Errorf("falha ao iniciar sessão de aproximação: %w", err)
 	}
 
-	s.CreateNotification(
-		ctx,
-		userID,
-		"Aproximação (Receber) ativa",
-		fmt.Sprintf("A tua sessão %s está visível por 3 minutos para receber pagamentos.", ps.SessionCode),
-		"PROXIMITY",
-	)
-
 	return &ps, nil
 }
 
-// ListActiveProximityReceivers expira sessões antigas e devolve sessões RECEIVE ativas próximas.
+// ListActiveProximityReceivers expira sessões sem heartbeat (> 18s) e devolve APENAS correspondência 1:1 por código
+// (evita broadcast global e colisão entre clientes/lojas em mercados densos).
 func (s *TopupService) ListActiveProximityReceivers(ctx context.Context, excludeWalletID string) ([]ProximitySession, error) {
-	_, _ = s.pool.Exec(ctx, `
-		UPDATE proximity_sessions
-		SET status = 'EXPIRED'
-		WHERE status = 'WAITING' AND expires_at <= NOW()
-	`)
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT ps.id, ps.session_code, ps.user_id, ps.wallet_id, ps.display_name, COALESCE(ps.operator_name, ''),
-		       ps.role, ps.mode, ps.amount_cents, COALESCE(ps.purpose,''), ps.status, ps.matched_tx_id, ps.expires_at, ps.created_at
-		FROM proximity_sessions ps
-		JOIN users u ON u.id = ps.user_id
-		WHERE ps.status = 'WAITING'
-		  AND ps.mode IN ('RECEIVE', 'CHARGE')
-		  AND ps.expires_at > NOW()
-		  AND COALESCE(u.nfc_tap_enabled, TRUE) = TRUE
-		  AND ($1 = '' OR ps.wallet_id::TEXT <> $1)
-		ORDER BY ps.created_at DESC
-		LIMIT 20
-	`, strings.TrimSpace(excludeWalletID))
-	if err != nil {
-		return nil, fmt.Errorf("erro ao listar recetores por aproximação: %w", err)
-	}
-	defer rows.Close()
-
-	list := make([]ProximitySession, 0)
-	for rows.Next() {
-		var ps ProximitySession
-		if err := rows.Scan(
-			&ps.ID, &ps.SessionCode, &ps.UserID, &ps.WalletID, &ps.DisplayName, &ps.OperatorName,
-			&ps.Role, &ps.Mode, &ps.AmountCents, &ps.Purpose, &ps.Status,
-			&ps.MatchedTxID, &ps.ExpiresAt, &ps.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		list = append(list, ps)
-	}
-	return list, rows.Err()
+	s.expireStaleProximitySessions(ctx)
+	return []ProximitySession{}, nil
 }
 
 // GetProximitySessionStatus devolve o estado atual de uma sessão de aproximação,
@@ -634,7 +609,9 @@ func (s *TopupService) GetProximitySessionStatus(ctx context.Context, sessionID 
 
 	var ps ProximitySession
 	err := s.pool.QueryRow(ctx, `
-		SELECT ps.id, ps.session_code, ps.user_id, ps.wallet_id, ps.display_name, ps.role, ps.mode,
+		SELECT ps.id, ps.session_code, COALESCE(ps.tap_code,''), COALESCE(ps.ephemeral_token,''),
+		       ps.user_id, ps.wallet_id, ps.target_user_id::TEXT, ps.target_wallet_id::TEXT,
+		       ps.display_name, COALESCE(ps.operator_name,''), ps.role, ps.mode,
 		       ps.amount_cents, COALESCE(ps.purpose,''), ps.status, ps.matched_tx_id,
 		       CASE
 		           WHEN ps.status = 'COMPLETED' AND COALESCE(lt.is_private, FALSE) = TRUE THEN 'Pagamento Privado'
@@ -647,11 +624,15 @@ func (s *TopupService) GetProximitySessionStatus(ctx context.Context, sessionID 
 		FROM proximity_sessions ps
 		LEFT JOIN ledger_transactions lt ON lt.id = ps.matched_tx_id
 		LEFT JOIN wallets dw ON dw.id = lt.debit_wallet_id
-		WHERE ps.id::TEXT = $1 OR UPPER(ps.session_code) = UPPER($1)
+		WHERE ps.id::TEXT = $1
+		   OR UPPER(ps.session_code) = UPPER($1)
+		   OR (COALESCE(ps.ephemeral_token, '') <> '' AND ps.ephemeral_token = $1)
 		LIMIT 1
 	`, sessionID).Scan(
-		&ps.ID, &ps.SessionCode, &ps.UserID, &ps.WalletID, &ps.DisplayName,
-		&ps.Role, &ps.Mode, &ps.AmountCents, &ps.Purpose, &ps.Status,
+		&ps.ID, &ps.SessionCode, &ps.TapCode, &ps.EphemeralToken,
+		&ps.UserID, &ps.WalletID, &ps.TargetUserID, &ps.TargetWalletID,
+		&ps.DisplayName, &ps.OperatorName, &ps.Role, &ps.Mode,
+		&ps.AmountCents, &ps.Purpose, &ps.Status,
 		&ps.MatchedTxID, &ps.SenderName, &ps.ReceivedAmountCents, &ps.Fingerprint,
 		&ps.ExpiresAt, &ps.CreatedAt,
 	)
@@ -662,7 +643,7 @@ func (s *TopupService) GetProximitySessionStatus(ctx context.Context, sessionID 
 		return nil, err
 	}
 
-	if ps.Status == "WAITING" && time.Now().After(ps.ExpiresAt) {
+	if (ps.Status == "WAITING" || ps.Status == "PAIRED") && time.Now().After(ps.ExpiresAt) {
 		_, _ = s.pool.Exec(ctx, "UPDATE proximity_sessions SET status = 'EXPIRED' WHERE id = $1", ps.ID)
 		ps.Status = "EXPIRED"
 	}
@@ -670,30 +651,37 @@ func (s *TopupService) GetProximitySessionStatus(ctx context.Context, sessionID 
 	return &ps, nil
 }
 
-// CancelProximitySession cancela explicitamente uma sessão WAITING do utilizador.
+// CancelProximitySession cancela imediatamente uma sessão WAITING ou PAIRED do utilizador (ou destinatário).
 func (s *TopupService) CancelProximitySession(ctx context.Context, userID, sessionID string) error {
 	_, err := s.pool.Exec(ctx, `
 		UPDATE proximity_sessions
 		SET status = 'CANCELLED'
-		WHERE id = $1::UUID AND user_id = $2::UUID AND status = 'WAITING'
+		WHERE id = $1::UUID
+		  AND (user_id = $2::UUID OR target_user_id = $2::UUID)
+		  AND status IN ('WAITING', 'PAIRED')
 	`, strings.TrimSpace(sessionID), strings.TrimSpace(userID))
 	return err
 }
 
-// GetActiveProximityReceiveSession devolve a sessão RECEIVE WAITING ativa do utilizador (se existir).
+// GetActiveProximityReceiveSession devolve a sessão RECEIVE/CARD_TAP ativa com heartbeat válido.
 func (s *TopupService) GetActiveProximityReceiveSession(ctx context.Context, userID string) (*ProximitySession, error) {
+	s.expireStaleProximitySessions(ctx)
 	var ps ProximitySession
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, session_code, user_id, wallet_id, display_name, role, mode, amount_cents, COALESCE(purpose,''), status, matched_tx_id, expires_at, created_at
+		SELECT id, session_code, COALESCE(tap_code,''), COALESCE(ephemeral_token,''),
+		       user_id, wallet_id, display_name, role, mode, amount_cents, COALESCE(purpose,''),
+		       status, matched_tx_id, expires_at, created_at
 		FROM proximity_sessions
 		WHERE user_id = $1::UUID
-		  AND mode = 'RECEIVE'
+		  AND mode IN ('RECEIVE', 'CARD_TAP')
 		  AND status = 'WAITING'
 		  AND expires_at > NOW()
+		  AND last_heartbeat_at > NOW() - INTERVAL '18 seconds'
 		ORDER BY created_at DESC
 		LIMIT 1
 	`, strings.TrimSpace(userID)).Scan(
-		&ps.ID, &ps.SessionCode, &ps.UserID, &ps.WalletID, &ps.DisplayName,
+		&ps.ID, &ps.SessionCode, &ps.TapCode, &ps.EphemeralToken,
+		&ps.UserID, &ps.WalletID, &ps.DisplayName,
 		&ps.Role, &ps.Mode, &ps.AmountCents, &ps.Purpose, &ps.Status,
 		&ps.MatchedTxID, &ps.ExpiresAt, &ps.CreatedAt,
 	)
@@ -712,10 +700,10 @@ func (s *TopupService) SendProximityPayment(ctx context.Context, payerUserID, pa
 	if err != nil {
 		return nil, err
 	}
-	if ps.Status != "WAITING" {
+	if ps.Status != "WAITING" && ps.Status != "PAIRED" {
 		return nil, fmt.Errorf("esta sessão de aproximação já não está disponível (estado: %s)", ps.Status)
 	}
-	if ps.Mode != "RECEIVE" && ps.Mode != "CHARGE" {
+	if ps.Mode != "RECEIVE" && ps.Mode != "CHARGE" && ps.Mode != "CARD_TAP" {
 		return nil, errors.New("esta sessão não está em modo de recebimento ou cobrança")
 	}
 	if ps.Mode == "CHARGE" && ps.AmountCents > 0 {
@@ -798,46 +786,10 @@ func (s *TopupService) StartProximitySend(ctx context.Context, userID, walletID,
 	return &ps, nil
 }
 
-// ListActiveProximitySenders lista sessões SEND ativas para exibição imediata na tela de Receber.
+// ListActiveProximitySenders desativa broadcast global de ofertas SEND por segurança (anti-colisão em mercados densos).
 func (s *TopupService) ListActiveProximitySenders(ctx context.Context, excludeWalletID string) ([]ProximitySession, error) {
-	_, _ = s.pool.Exec(ctx, `
-		UPDATE proximity_sessions
-		SET status = 'EXPIRED'
-		WHERE status = 'WAITING' AND expires_at <= NOW()
-	`)
-
-	rows, err := s.pool.Query(ctx, `
-		SELECT ps.id, ps.session_code, ps.user_id, ps.wallet_id, ps.display_name, ps.role, ps.mode,
-		       ps.amount_cents, COALESCE(ps.purpose,''), ps.status, ps.matched_tx_id, ps.expires_at, ps.created_at
-		FROM proximity_sessions ps
-		JOIN users u ON u.id = ps.user_id
-		WHERE ps.status = 'WAITING'
-		  AND ps.mode = 'SEND'
-		  AND ps.amount_cents > 0
-		  AND ps.expires_at > NOW()
-		  AND COALESCE(u.nfc_tap_enabled, TRUE) = TRUE
-		  AND ($1 = '' OR ps.wallet_id::TEXT <> $1)
-		ORDER BY ps.created_at DESC
-		LIMIT 20
-	`, strings.TrimSpace(excludeWalletID))
-	if err != nil {
-		return nil, fmt.Errorf("erro ao listar emissores por aproximação: %w", err)
-	}
-	defer rows.Close()
-
-	list := make([]ProximitySession, 0)
-	for rows.Next() {
-		var ps ProximitySession
-		if err := rows.Scan(
-			&ps.ID, &ps.SessionCode, &ps.UserID, &ps.WalletID, &ps.DisplayName,
-			&ps.Role, &ps.Mode, &ps.AmountCents, &ps.Purpose, &ps.Status,
-			&ps.MatchedTxID, &ps.ExpiresAt, &ps.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		list = append(list, ps)
-	}
-	return list, rows.Err()
+	s.expireStaleProximitySessions(ctx)
+	return []ProximitySession{}, nil
 }
 
 // AcceptProximitySend permite que o recetor aceite uma sessão SEND ativa, concluindo o Handshake.

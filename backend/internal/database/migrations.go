@@ -570,12 +570,19 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS review_requested_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_users_review_status ON users(review_status);
 
--- Cobrança POS por aproximação (CHARGE): estabelecimento/agente cria, cliente com NFC ativo confirma com PIN.
+-- Cobrança POS por aproximação (CHARGE) e Emparelhamento 1-para-1 Anti-Colisão (Tap Code 4D + Heartbeat).
 ALTER TABLE proximity_sessions ADD COLUMN IF NOT EXISTS operator_name VARCHAR(150) DEFAULT '';
+ALTER TABLE proximity_sessions ADD COLUMN IF NOT EXISTS tap_code VARCHAR(8) DEFAULT '';
+ALTER TABLE proximity_sessions ADD COLUMN IF NOT EXISTS ephemeral_token VARCHAR(64) DEFAULT '';
+ALTER TABLE proximity_sessions ADD COLUMN IF NOT EXISTS target_user_id UUID;
+ALTER TABLE proximity_sessions ADD COLUMN IF NOT EXISTS target_wallet_id UUID;
+ALTER TABLE proximity_sessions ADD COLUMN IF NOT EXISTS last_heartbeat_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 ALTER TABLE proximity_sessions DROP CONSTRAINT IF EXISTS proximity_sessions_mode_check;
-ALTER TABLE proximity_sessions ADD CONSTRAINT proximity_sessions_mode_check CHECK (mode IN ('RECEIVE', 'SEND', 'CHARGE'));
+ALTER TABLE proximity_sessions ADD CONSTRAINT proximity_sessions_mode_check CHECK (mode IN ('RECEIVE', 'SEND', 'CHARGE', 'CARD_TAP'));
 ALTER TABLE proximity_sessions DROP CONSTRAINT IF EXISTS proximity_sessions_status_check;
-ALTER TABLE proximity_sessions ADD CONSTRAINT proximity_sessions_status_check CHECK (status IN ('WAITING', 'PROCESSING', 'COMPLETED', 'EXPIRED', 'CANCELLED'));
+ALTER TABLE proximity_sessions ADD CONSTRAINT proximity_sessions_status_check CHECK (status IN ('WAITING', 'PAIRED', 'PROCESSING', 'COMPLETED', 'EXPIRED', 'CANCELLED'));
+CREATE INDEX IF NOT EXISTS idx_proximity_tap_code ON proximity_sessions(tap_code) WHERE status IN ('WAITING', 'PAIRED');
+CREATE INDEX IF NOT EXISTS idx_proximity_target_wallet ON proximity_sessions(target_wallet_id, status);
 ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS channel VARCHAR(20) NOT NULL DEFAULT 'WEB';
 ALTER TABLE ledger_transactions ADD COLUMN IF NOT EXISTS location_hint VARCHAR(120) DEFAULT 'Moçambique';
 
