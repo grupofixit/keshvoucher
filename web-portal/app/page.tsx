@@ -34,6 +34,7 @@ import { GroupsSection } from '../components/GroupsSection';
 import { EscrowP2PSection } from '../components/EscrowP2PSection';
 import { AccountReviewPanel } from '../components/AccountReviewPanel';
 import { openSmartNfcModal } from '../components/nfc/useSmartNfcSession';
+import { canAccessTab, getDefaultTabForRole } from '../lib/roles';
 import { InfoTip } from '../components/InfoTip';
 import { RefreshCw } from 'lucide-react';
 
@@ -210,15 +211,10 @@ function PortalContent() {
       // ignore storage errors
     }
 
-    const role = user.role || 'CONSUMER';
-    if (role === 'AGENT_POS' && activeTab === 'backoffice') {
-      setActiveTab('agent');
-    } else if (role === 'MERCHANT_ADMIN' && activeTab === 'backoffice') {
-      setActiveTab('developer');
-    } else if (role === 'CONSUMER' && (activeTab === 'backoffice' || activeTab === 'developer' || activeTab === 'agent')) {
-      setActiveTab('home');
+    if (!canAccessTab(user.role, activeTab)) {
+      setActiveTab(getDefaultTabForRole(user.role));
     }
-  }, [user]);
+  }, [user, activeTab]);
 
   if (loading) {
     return (
@@ -236,20 +232,23 @@ function PortalContent() {
     return <AuthLoginScreen />;
   }
 
-  // Mostrar cartão resumo hero apenas nas telas sem cabeçalho próprio de saldo (evita banners duplicados)
-  const showHeroCard = ['backoffice', 'developer'].includes(activeTab);
-  const activeHelp = TAB_HELP_MAP[activeTab as Exclude<TabType, 'docs'>] || TAB_HELP_MAP.home;
+  // Cada hub operacional tem o seu cabeçalho executivo próprio (zero banners duplicados)
+  const showHeroCard = false;
+  const effectiveTab: TabType = canAccessTab(user.role, activeTab)
+    ? activeTab
+    : getDefaultTabForRole(user.role);
+  const activeHelp = TAB_HELP_MAP[effectiveTab as Exclude<TabType, 'docs'>] || TAB_HELP_MAP.home;
 
   return (
     <DashboardLayout
-      activeTab={activeTab}
+      activeTab={effectiveTab}
       setActiveTab={setActiveTab}
       user={user}
       balanceCents={balanceCents}
       onLogout={logout}
       onOpenSecurity={() => setIsSecurityModalOpen(true)}
     >
-      {/* Top Welcome UserCard Banner (apenas nos hubs administrativos sem banner próprio) */}
+      {/* Top Welcome UserCard Banner (reservado se necessário no futuro) */}
       {showHeroCard && (
         <UserCard
           user={user}
@@ -259,8 +258,8 @@ function PortalContent() {
       )}
 
       {/* Contextual Help InfoTip Bar */}
-      {activeTab !== 'docs' && (
-        <div className={`flex items-center justify-end ${showHeroCard ? 'mt-1' : ''} mb-3`}>
+      {effectiveTab !== 'docs' && (
+        <div className="flex items-center justify-end mb-3">
           <InfoTip
             label="Ajuda"
             title={activeHelp.title}
@@ -272,9 +271,9 @@ function PortalContent() {
         </div>
       )}
 
-      {/* Dynamic Content Views */}
+      {/* Dynamic Content Views (protegido por RBAC) */}
       <div className="space-y-6">
-        {activeTab === 'home' && (
+        {effectiveTab === 'home' && (
           <HomeDashboardSection
             onNavigate={(tab, presetRecipient) => {
               if (presetRecipient && typeof window !== 'undefined') {
@@ -284,10 +283,10 @@ function PortalContent() {
             }}
           />
         )}
-        {activeTab === 'pocket' && (
+        {effectiveTab === 'pocket' && (
           <MyPocketSection onNavigate={(tab) => setActiveTab(tab as TabType)} />
         )}
-        {activeTab === 'contacts' && (
+        {effectiveTab === 'contacts' && (
           <ContactsSection
             onQuickSend={(ident) => {
               if (typeof window !== 'undefined') {
@@ -297,25 +296,25 @@ function PortalContent() {
             }}
           />
         )}
-        {activeTab === 'paybill' && <PayBillDemoSection />}
-        {activeTab === 'groups' && <GroupsSection />}
-        {activeTab === 'escrow' && <EscrowP2PSection />}
-        {activeTab === 'backoffice' && <BackofficeFixIT />}
-          {activeTab === 'verifications' && <AccountReviewPanel />}
-        {activeTab === 'developer' && <DeveloperPortal />}
-        {activeTab === 'enterprise' && <EnterpriseOpsSection />}
-        {activeTab === 'agent' && <AgentPOSTerminal />}
-        {activeTab === 'cashin' && <WalletCashInSection />}
-        {activeTab === 'storepay' && <StorePaymentSection />}
-        {activeTab === 'card' && <VirtualCardSection />}
-        {activeTab === 'history' && <DetailedHistorySection />}
-        {activeTab === 'split' && <IndependentSplitSection />}
-        {activeTab === 'vas' && <VASServices />}
-        {activeTab === 'arcade' && <KeshArcade />}
-        {activeTab === 'pillars' && <PillarsHubSection />}
-        {activeTab === 'ussd' && <USSDSimulator />}
-        {activeTab === 'profile' && <UserProfileSection />}
-        {activeTab === 'docs' && <DocsSection initialSection={docsSection} />}
+        {effectiveTab === 'paybill' && <PayBillDemoSection />}
+        {effectiveTab === 'groups' && <GroupsSection />}
+        {effectiveTab === 'escrow' && <EscrowP2PSection />}
+        {effectiveTab === 'backoffice' && <BackofficeFixIT onNavigate={(tab) => setActiveTab(tab as TabType)} />}
+        {effectiveTab === 'verifications' && <AccountReviewPanel />}
+        {effectiveTab === 'developer' && <DeveloperPortal onNavigate={(tab) => setActiveTab(tab as TabType)} />}
+        {effectiveTab === 'enterprise' && <EnterpriseOpsSection />}
+        {effectiveTab === 'agent' && <AgentPOSTerminal onNavigate={(tab) => setActiveTab(tab as TabType)} />}
+        {effectiveTab === 'cashin' && <WalletCashInSection />}
+        {effectiveTab === 'storepay' && <StorePaymentSection />}
+        {effectiveTab === 'card' && <VirtualCardSection />}
+        {effectiveTab === 'history' && <DetailedHistorySection />}
+        {effectiveTab === 'split' && <IndependentSplitSection />}
+        {effectiveTab === 'vas' && <VASServices />}
+        {effectiveTab === 'arcade' && <KeshArcade />}
+        {effectiveTab === 'pillars' && <PillarsHubSection />}
+        {effectiveTab === 'ussd' && <USSDSimulator />}
+        {effectiveTab === 'profile' && <UserProfileSection />}
+        {effectiveTab === 'docs' && <DocsSection initialSection={docsSection} />}
       </div>
 
       {/* Security & Audit Modal */}

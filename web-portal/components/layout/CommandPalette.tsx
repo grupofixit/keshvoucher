@@ -7,6 +7,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { TabType } from '../Header';
 import { openSmartNfcModal } from '../nfc/useSmartNfcSession';
+import { canAccessTab, normalizeRole } from '../../lib/roles';
 import {
   Search,
   Home,
@@ -76,12 +77,12 @@ const ALL_COMMANDS: CommandItem[] = [
   { id: 'vas', tab: 'vas', label: 'Pacotes & Recargas', hint: 'Vodacom, Movitel, TMcel e pacotes diretos', keywords: 'pacotes recargas dados saldo vodacom movitel tmcel', icon: Zap, roles: ['SUPER_ADMIN', 'AGENT_POS', 'CONSUMER'] },
   { id: 'arcade', tab: 'arcade', label: 'Roda de Prémios', hint: 'Giros promocionais com prémios em Kesh', keywords: 'roda premios giros sorte', icon: Sparkles, roles: ['SUPER_ADMIN', 'CONSUMER'] },
   { id: 'ussd', tab: 'ussd', label: 'Simulador *777#', hint: 'Menu interativo USSD para telemóveis sem internet', keywords: 'ussd 777 offline telefone', icon: Smartphone, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
-  { id: 'agent', tab: 'agent', label: 'Terminal POS', hint: 'Emitir talão KeshPin, recargas e atendimento presencial', keywords: 'pos agente talao emitir terminal', icon: Printer, roles: ['SUPER_ADMIN', 'AGENT_POS'] },
+  { id: 'agent', tab: 'agent', label: 'Portal do Agente (POS)', hint: 'Emitir talão KeshPin, recargas, float e atendimento presencial', keywords: 'pos agente talao emitir terminal portal', icon: Printer, roles: ['SUPER_ADMIN', 'AGENT_POS'] },
   { id: 'enterprise', tab: 'enterprise', label: 'Operações em Lote', hint: 'Emissão corporativa em massa e gestão de sub-agentes', keywords: 'lote corporativo subagente empresas', icon: Briefcase, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS'] },
-  { id: 'developer', tab: 'developer', label: 'API & Integrações', hint: 'Chaves de API, SDK oficial e configuração de webhooks', keywords: 'api integracoes sdk webhook chaves', icon: Code2, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN'] },
-  { id: 'backoffice', tab: 'backoffice', label: 'Backoffice & Custódia', hint: 'Custódia central, taxas operacionais e reconciliação', keywords: 'backoffice admin custodia taxas reconciliacao', icon: ShieldCheck, roles: ['SUPER_ADMIN'] },
-  { id: 'verifications', tab: 'verifications', label: 'Aprovar Contas', hint: 'Confirmar ou recusar registos de clientes, agentes e lojas', keywords: 'aprovar verificar contas registo admin agente comerciante', icon: UserCheck, roles: ['SUPER_ADMIN'] },
-  { id: 'profile', tab: 'profile', label: 'Perfil & Segurança', hint: 'PIN de segurança, limites por operação e dados pessoais', keywords: 'perfil seguranca pin limites senha', icon: User, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
+  { id: 'developer', tab: 'developer', label: 'Portal do Comerciante & API', hint: 'Resumo da loja, chaves de API, SDK oficial e webhooks', keywords: 'api integracoes sdk webhook chaves comerciante loja', icon: Code2, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN'] },
+  { id: 'backoffice', tab: 'backoffice', label: 'Admin Dashboard', hint: 'Custódia, utilizadores & roles, taxas, governança e liquidação', keywords: 'backoffice admin dashboard custodia taxas reconciliacao roles utilizadores', icon: ShieldCheck, roles: ['SUPER_ADMIN', 'AUDITOR'] },
+  { id: 'verifications', tab: 'verifications', label: 'Aprovar Contas', hint: 'Confirmar ou recusar registos de clientes, agentes e lojas', keywords: 'aprovar verificar contas registo admin agente comerciante', icon: UserCheck, roles: ['SUPER_ADMIN', 'AUDITOR'] },
+  { id: 'profile', tab: 'profile', label: 'Configurações', hint: 'Perfil, PIN de segurança, limites, NFC e privacidade', keywords: 'configuracoes perfil seguranca pin limites senha privacidade', icon: User, roles: ['SUPER_ADMIN', 'AUDITOR', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
   { id: 'docs', tab: 'docs', label: 'Ajuda & Guia', hint: 'Guia prático de utilização do KeshVoucher', keywords: 'ajuda guia como usar suporte', icon: BookOpen, roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'] },
 ];
 
@@ -96,7 +97,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
 
   const filtered = useMemo(() => {
-    const allowed = ALL_COMMANDS.filter((c) => c.roles.includes(userRole));
+    const role = normalizeRole(userRole);
+    const allowed = ALL_COMMANDS.filter((c) =>
+      c.tab ? canAccessTab(role, c.tab) : c.roles.includes(role)
+    );
     const q = query.trim().toLowerCase();
     if (!q) return allowed;
     return allowed.filter(

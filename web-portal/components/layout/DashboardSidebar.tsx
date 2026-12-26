@@ -7,6 +7,7 @@
 import React, { useEffect, useState } from 'react';
 import { UserProfile } from '../AuthContext';
 import { TabType } from '../Header';
+import { canAccessTab, getRoleMeta, normalizeRole } from '../../lib/roles';
 import { openSmartNfcModal } from '../nfc/useSmartNfcSession';
 import {
   ShieldCheck,
@@ -65,7 +66,8 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
   user,
   onLogout,
 }) => {
-  const currentRole = user?.role || 'CONSUMER';
+  const currentRole = normalizeRole(user?.role);
+  const roleMeta = getRoleMeta(currentRole);
   const [moreExpanded, setMoreExpanded] = useState<boolean>(() =>
     EXTRA_TOOLS_TABS.includes(activeTab)
   );
@@ -164,8 +166,28 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
       title: 'ÁREA COMERCIAL & ADMIN',
       items: [
         {
+          id: 'backoffice',
+          label: 'Admin Dashboard',
+          icon: ShieldCheck,
+          badge: currentRole === 'AUDITOR' ? 'Leitura' : 'Admin',
+          badgeTone: 'admin',
+          roles: ['SUPER_ADMIN', 'AUDITOR'],
+        },
+        {
+          id: 'verifications',
+          label: 'Aprovar Contas',
+          icon: UserCheck,
+          roles: ['SUPER_ADMIN', 'AUDITOR'],
+        },
+        {
+          id: 'developer',
+          label: 'Portal do Comerciante',
+          icon: Code2,
+          roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN'],
+        },
+        {
           id: 'agent',
-          label: 'Terminal POS',
+          label: 'Portal do Agente',
           icon: Printer,
           roles: ['SUPER_ADMIN', 'AGENT_POS'],
         },
@@ -174,26 +196,6 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
           label: 'Operações em Lote',
           icon: Briefcase,
           roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS'],
-        },
-        {
-          id: 'developer',
-          label: 'API & Integrações',
-          icon: Code2,
-          roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN'],
-        },
-        {
-          id: 'backoffice',
-          label: 'Backoffice & Custódia',
-          icon: ShieldCheck,
-          roles: ['SUPER_ADMIN'],
-        },
-        {
-          id: 'verifications',
-          label: 'Aprovar Contas',
-          icon: UserCheck,
-          badge: 'Admin',
-          badgeTone: 'admin',
-          roles: ['SUPER_ADMIN'],
         },
       ],
     },
@@ -225,15 +227,15 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
   const accountItems: SidebarNavItem[] = [
     {
       id: 'profile',
-      label: 'Perfil & Segurança',
+      label: 'Configurações',
       icon: User,
-      roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
+      roles: ['SUPER_ADMIN', 'AUDITOR', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
     },
     {
       id: 'docs',
       label: 'Ajuda & Guia',
       icon: BookOpen,
-      roles: ['SUPER_ADMIN', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
+      roles: ['SUPER_ADMIN', 'AUDITOR', 'MERCHANT_ADMIN', 'AGENT_POS', 'CONSUMER'],
     },
   ];
 
@@ -317,6 +319,8 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
                 </div>
                 <p className="text-[11px] text-slate-500 font-medium leading-tight">
                   1 Kesh = <span className="text-emerald-700 font-bold">1 MT</span>
+                  <span className="mx-1 text-slate-300">•</span>
+                  <span className="text-[10px] font-bold text-slate-600">{roleMeta.shortLabel}</span>
                 </p>
               </div>
             </div>
@@ -358,7 +362,7 @@ export const DashboardSidebar: React.FC<DashboardSidebarProps> = ({
           <nav className="p-3.5 space-y-5 overflow-y-auto flex-1 hide-scrollbar">
             {menuSections.map((section, idx) => {
               const visibleItems = section.items.filter((item) =>
-                item.roles.includes(currentRole)
+                canAccessTab(currentRole, item.id)
               );
 
               if (visibleItems.length === 0) return null;

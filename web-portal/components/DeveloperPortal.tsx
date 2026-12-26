@@ -6,7 +6,10 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { API_BASE_URL } from '../lib/api';
+import { useAuth } from './AuthContext';
+import { TabType } from './Header';
+import { API_BASE_URL, formatMT } from '../lib/api';
+import { openSmartNfcModal } from './nfc/useSmartNfcSession';
 import {
   KeyRound,
   Copy,
@@ -14,14 +17,24 @@ import {
   Send,
   Webhook,
   Terminal,
-  ShieldCheck,
   Eye,
   EyeOff,
   BookOpen,
   ExternalLink,
+  Store,
+  QrCode,
+  Wifi,
+  Link2,
+  Briefcase,
+  Users,
 } from 'lucide-react';
 
-export const DeveloperPortal: React.FC = () => {
+export interface DeveloperPortalProps {
+  onNavigate?: (tab: TabType) => void;
+}
+
+export const DeveloperPortal: React.FC<DeveloperPortalProps> = ({ onNavigate }) => {
+  const { user, balanceCents } = useAuth();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showSecret, setShowSecret] = useState(false);
   const [activeSnippetTab, setActiveSnippetTab] = useState<'sdk' | 'go' | 'curl'>('sdk');
@@ -170,6 +183,76 @@ func redeemKesh(pin string, amountCents int64) {
 
   return (
     <div className="space-y-6">
+      {/* Cabeçalho Executivo do Portal do Comerciante */}
+      <div className="bg-gradient-to-r from-slate-950 via-teal-950 to-emerald-950 rounded-3xl p-6 text-white shadow-xl border border-teal-500/20">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-teal-500/20 border border-teal-400/30 text-teal-200 text-[10px] font-black uppercase tracking-wider">
+              <Store className="w-3.5 h-3.5" />
+              <span>Portal do Comerciante &amp; Integrações</span>
+            </div>
+            <h2 className="text-xl sm:text-2xl font-black tracking-tight">
+              {user?.full_name || 'Loja KeshVoucher'}
+            </h2>
+            <p className="text-xs text-teal-100/80">
+              Receba pagamentos em loja (Token 6D, QR, NFC), gere Payment Links e integre a API M2M.
+            </p>
+          </div>
+          <div className="bg-black/25 border border-white/10 rounded-2xl px-5 py-3 text-left lg:text-right shrink-0">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-teal-200 block">
+              Saldo Comercial Disponível
+            </span>
+            <span className="text-2xl font-black tabular-nums text-white">
+              {formatMT(balanceCents)} <span className="text-amber-300 text-sm">MT</span>
+            </span>
+          </div>
+        </div>
+
+        {/* Atalhos Comerciais 1-Clique */}
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 mt-5 pt-4 border-t border-white/10">
+          <button
+            type="button"
+            onClick={() => onNavigate?.('storepay')}
+            className="p-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-left transition"
+          >
+            <QrCode className="w-4 h-4 text-emerald-300 mb-1" />
+            <span className="text-xs font-extrabold block">Validar Token / QR</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openSmartNfcModal({ tab: 'charge' })}
+            className="p-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-left transition"
+          >
+            <Wifi className="w-4 h-4 text-amber-300 mb-1" />
+            <span className="text-xs font-extrabold block">Cobrar por NFC</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate?.('pillars')}
+            className="p-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-left transition"
+          >
+            <Link2 className="w-4 h-4 text-teal-300 mb-1" />
+            <span className="text-xs font-extrabold block">Payment Links</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate?.('storepay')}
+            className="p-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-left transition"
+          >
+            <Users className="w-4 h-4 text-sky-300 mb-1" />
+            <span className="text-xs font-extrabold block">Recarregar Conta</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate?.('enterprise')}
+            className="p-3 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 text-left transition col-span-2 sm:col-span-1"
+          >
+            <Briefcase className="w-4 h-4 text-purple-300 mb-1" />
+            <span className="text-xs font-extrabold block">Vouchers &amp; Lote</span>
+          </button>
+        </div>
+      </div>
+
       {/* Credenciais & API Keys */}
       <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3 mb-1">

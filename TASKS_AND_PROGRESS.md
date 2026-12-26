@@ -857,3 +857,18 @@
 - **Portal Interativo Scalar (`web-portal/app/api-docs/page.tsx`, `web-portal/components/DeveloperPortal.tsx`)**:
   - Integrado `@scalar/api-reference-react` na rota `/api-docs` (`next/dynamic` com `ssr: false` e `@scalar/api-reference-react/style.css`), botão de download direto de `/openapi.yaml` e atalho no `DeveloperPortal.tsx`.
 - **Verificações**: `tsc --noEmit` (`0` erros) e `npm run build` (`exit code 0`, rota `/api-docs` compilada com sucesso).
+
+
+## [2026-12-26] Implementação de Roles (RBAC), Admin Dashboard (`SUPER_ADMIN`), Portais Comerciante/Agente e Configurações
+- **Backend RBAC & Gestão de Utilizadores (`backend/cmd/server/main.go`)**:
+  - Adicionados endpoints `GET /api/v1/admin/users` (`SUPER_ADMIN`, `AUDITOR`) e `PUT /api/v1/admin/users/{userId}/role` (`SUPER_ADMIN`) para atribuir papéis (`CONSUMER`, `AGENT_POS`, `MERCHANT_ADMIN`, `AUDITOR`, `SUPER_ADMIN`), suspender/reativar contas (`ACTIVE`/`SUSPENDED`), sincronizar `wallets.owner_type` e registar evento `ADMIN_ROLE_UPDATED` em `audit_logs` (com proteção contra auto-rebaixamento/suspensão).
+- **RBAC Centralizado no Frontend (`web-portal/lib/roles.ts`, `app/page.tsx`, `DashboardSidebar.tsx`, `DashboardHeader.tsx`, `CommandPalette.tsx`, `UserDropdown.tsx`)**:
+  - Criado `lib/roles.ts` com `TAB_ROLES`, `canAccessTab`, `getDefaultTabForRole` e `getRoleMeta`, garantindo que cada role (`SUPER_ADMIN`, `AUDITOR`, `MERCHANT_ADMIN`, `AGENT_POS`, `CONSUMER`) acede apenas às suas rotas autorizadas e entra diretamente no seu portal principal (`backoffice`, `developer`, `agent` ou `home`).
+- **Admin Dashboard (`BackofficeFixIT.tsx`)**:
+  - Organizado em 4 abas executivas: **Visão Geral & Custódia** (KPIs + conciliação + livro-razão), **Utilizadores & Roles** (gestão de papéis/estados + atalho para *Aprovar Contas*), **Taxas, Float & Hot-Cancel** (taxas B2C/C2B, simulador, carregamento de float para agente e bloqueio imediato) e **Governança & Lotes** (Settlement D+1, Breakage, Maker-Checker e DLQ/Batch).
+- **Portal do Comerciante (`DeveloperPortal.tsx`) & Portal do Agente (`AgentPOSTerminal.tsx`)**:
+  - `DeveloperPortal` atualizado com cabeçalho comercial, saldo em tempo real e atalhos 1-clique para *Validar Token/QR*, *Cobrar por NFC*, *Payment Links*, *Recarregar Conta*, *Vouchers & Lote* e *Documentação Scalar*.
+  - `AgentPOSTerminal` ligado ao saldo real (`balanceCents`) e dados do operador autenticado, com atalhos para *Cobrar NFC*, *Validar 6D* e *Sub-Agentes*.
+- **Configurações (`UserProfileSection.tsx`)**:
+  - Renomeado para **Configurações** no menu e separado em abas distintas: **Dados & KYC**, **Segurança & PINs** (PINs transacionais `TX`/`SEND`/`CARD`, PIN USSD, Alterar Senha, 2FA/MFA), **Limites, NFC & Privacidade** (Tap/NFC, Visibilidade Pública Anti-Enumeração, regras de PIN até `1.500,00 MT` e limites por canal) e **Carteira & Upgrade**.
+- **Verificações**: `tsc --noEmit` (`0`), `go build -o kesh_server.exe ./cmd/server/...` (`0`) e `go test ./internal/accounting/... ./internal/voucher/... ./internal/topup/...` (`0`).

@@ -3473,6 +3473,149 @@ func main() {
 				_ = json.NewEncoder(w).Encode(status)
 			})
 
+			// Gestão de Utilizadores & Roles (RBAC)
+			adm.Get("/users", func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				roleFilter := strings.ToUpper(strings.TrimSpace(q.Get("role")))
+				statusFilter := strings.ToUpper(strings.TrimSpace(q.Get("status")))
+				searchQ := strings.TrimSpace(q.Get("q"))
+				limit := 50
+				if v := q.Get("limit"); v != "" {
+					if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 && parsed <= 200 {
+						limit = parsed
+					}
+				}
+
+				rows, err := db.Pool.Query(r.Context(), `
+					SELECT
+						u.id::TEXT,
+						COALESCE(u.full_name, ''),
+						COALESCE(u.username, ''),
+						COALESCE(u.email, ''),
+						COALESCE(u.phone_number, ''),
+						COALESCE(u.kesh_id, ''),
+						COALESCE(u.role, 'CONSUMER'),
+						COALESCE(u.status, 'ACTIVE'),
+						COALESCE(u.review_status, 'APPROVED'),
+						COALESCE(w.balance_cents, 0),
+						u.created_at
+					FROM users u
+					LEFT JOIN wallets w ON w.user_id = u.id
+					WHERE ($1 = '' OR UPPER(COALESCE(u.role, '')) = $1)
+					  AND ($2 = '' OR UPPER(COALESCE(u.status, '')) = $2)
+					  AND ($3 = '' OR
+					       u.full_name ILIKE '%' || $3 || '%' OR
+					       COALESCE(u.username, '') ILIKE '%' || $3 || '%' OR
+					       COALESCE(u.phone_number, '') ILIKE '%' || $3 || '%' OR
+					       COALESCE(u.kesh_id, '') ILIKE '%' || $3 || '%')
+					ORDER BY u.created_at DESC
+					LIMIT $4
+				`, roleFilter, statusFilter, searchQ, limit)
+				if err != nil {
+					writeJSONError(w, http.StatusInternalServerError, "Erro ao listar utilizadores")
+					return
+				}
+				defer rows.Close()
+
+				type adminUserRow struct {
+					ID           string    `json:"id"`
+					FullName     string    `json:"full_name"`
+					Username     string    `json:"username"`
+					Email        string    `json:"email"`
+					PhoneNumber  string    `json:"phone_number"`
+					KeshID       string    `json:"kesh_id"`
+					Role         string    `json:"role"`
+					Status       string    `json:"status"`
+					ReviewStatus string    `json:"review_status"`
+					BalanceCents int64     `json:"balance_cents"`
+					CreatedAt    time.Time `json:"created_at"`
+				}
+				items := make([]adminUserRow, 0)
+				for rows.Next() {
+					var it adminUserRow
+					if err := rows.Scan(&it.ID, &it.FullName, &it.Username, &it.Email, &it.PhoneNumber, &it.KeshID, &it.Role, &it.Status, &it.ReviewStatus, &it.BalanceCents, &it.CreatedAt); err != nil {
+						continue
+					}
+					items = append(items, it)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(items)
+			})
+
+			adm.With(auth.RequireRole("SUPER_ADMIN")).Put("/users/{userId}/role", func(w http.ResponseWriter, r *http.Request) {
+				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
+				targetUserID := strings.TrimSpace(chi.URLParam(r, "userId"))
+				var req struct {
+					Role   string `json:"role"`
+					Status string `json:"status"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					writeJSONError(w, http.StatusBadRequest, "Payload inválido")
+					return
+				}
+
+				nextRole := strings.ToUpper(strings.TrimSpace(req.Role))
+				switch nextRole {
+				case "CONSUMER", "AGENT_POS", "MERCHANT_ADMIN", "AUDITOR", "SUPER_ADMIN":
+				default:
+					writeJSONError(w, http.StatusBadRequest, "Role inválida (use CONSUMER, AGENT_POS, MERCHANT_ADMIN, AUDITOR ou SUPER_ADMIN)")
+					return
+				}
+
+				nextStatus := strings.ToUpper(strings.TrimSpace(req.Status))
+				if nextStatus != "" && nextStatus != "ACTIVE" && nextStatus != "SUSPENDED" {
+					writeJSONError(w, http.StatusBadRequest, "Status inválido (use ACTIVE ou SUSPENDED)")
+					return
+				}
+
+				if targetUserID == claims.UserID && (nextRole != "SUPER_ADMIN" || nextStatus == "SUSPENDED") {
+					writeJSONError(w, http.StatusBadRequest, "Não pode remover o próprio papel de SUPER_ADMIN nem suspender a sua própria conta")
+					return
+				}
+
+				ownerType := "CONSUMER"
+				if nextRole == "AGENT_POS" {
+					ownerType = "AGENT"
+				} else if nextRole == "MERCHANT_ADMIN" {
+					ownerType = "MERCHANT"
+				} else if nextRole == "SUPER_ADMIN" {
+					ownerType = "SYSTEM"
+				}
+
+				var updatedID, updatedRole, updatedStatus string
+				err := db.Pool.QueryRow(r.Context(), `
+					UPDATE users
+					SET role = $2,
+					    status = COALESCE(NULLIF($3, ''), status),
+					    updated_at = NOW()
+					WHERE id = $1::UUID
+					RETURNING id::TEXT, role, status
+				`, targetUserID, nextRole, nextStatus).Scan(&updatedID, &updatedRole, &updatedStatus)
+				if err != nil {
+					writeJSONError(w, http.StatusNotFound, "Utilizador não encontrado")
+					return
+				}
+
+				_, _ = db.Pool.Exec(r.Context(), `
+					UPDATE wallets
+					SET owner_type = $2
+					WHERE user_id = $1::UUID AND owner_type IN ('CONSUMER', 'AGENT', 'MERCHANT')
+				`, targetUserID, ownerType)
+
+				authSvc.RecordAuditLog(r.Context(), &claims.UserID, targetUserID, "ADMIN_ROLE_UPDATED", r.RemoteAddr, r.UserAgent(), "", map[string]interface{}{
+					"target_user_id": targetUserID,
+					"new_role":       updatedRole,
+					"new_status":     updatedStatus,
+				})
+
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"user_id": updatedID,
+					"role":    updatedRole,
+					"status":  updatedStatus,
+				})
+			})
+
 			adm.With(auth.RequireRole("SUPER_ADMIN")).Post("/approvals/{id}/decide", func(w http.ResponseWriter, r *http.Request) {
 				claims := r.Context().Value(auth.UserClaimsContextKey).(*auth.TokenClaims)
 				reqID := chi.URLParam(r, "id")

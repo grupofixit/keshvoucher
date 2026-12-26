@@ -4,9 +4,11 @@
 
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
-import { API_BASE_URL } from '../lib/api';
+import { TabType } from './Header';
+import { API_BASE_URL, formatMT, generateIdempotencyKey } from '../lib/api';
+import { ALL_ROLES, getRoleMeta, UserRole } from '../lib/roles';
 import {
   Vault,
   TrendingUp,
@@ -20,6 +22,13 @@ import {
   Percent,
   Save,
   Calculator,
+  Users,
+  UserCheck,
+  Search,
+  Scale,
+  Briefcase,
+  Coins,
+  ExternalLink,
 } from 'lucide-react';
 
 interface FeeConfig {
@@ -30,8 +39,28 @@ interface FeeConfig {
   is_active: boolean;
 }
 
-export const BackofficeFixIT: React.FC = () => {
-  const { token } = useAuth();
+interface AdminUserItem {
+  id: string;
+  full_name: string;
+  username: string;
+  email: string;
+  phone_number: string;
+  kesh_id: string;
+  role: string;
+  status: string;
+  review_status: string;
+  balance_cents: number;
+  created_at: string;
+}
+
+export interface BackofficeFixITProps {
+  onNavigate?: (tab: TabType) => void;
+}
+
+export const BackofficeFixIT: React.FC<BackofficeFixITProps> = ({ onNavigate }) => {
+  const { token, user } = useAuth();
+  const isSuperAdmin = user?.role === 'SUPER_ADMIN';
+  const [adminTab, setAdminTab] = useState<'overview' | 'users' | 'ops' | 'governance'>('overview');
   const [loading, setLoading] = useState(false);
   const [stats, setStats] = useState({
     escrowBalance: 5000000000, // 50.000.000,00 MT em centavos
@@ -59,6 +88,24 @@ export const BackofficeFixIT: React.FC = () => {
   // Simulador de Taxa
   const [simProvider, setSimProvider] = useState('MPESA');
   const [simAmountMT, setSimAmountMT] = useState(500);
+
+  // Gestão de Utilizadores & Roles
+  const [adminUsers, setAdminUsers] = useState<AdminUserItem[]>([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState('');
+  const [savingUserId, setSavingUserId] = useState<string | null>(null);
+  const [adminFeedback, setAdminFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Conciliação & Liquidação D+1
+  const [reconciliation, setReconciliation] = useState<any>(null);
+  const [runningSettlement, setRunningSettlement] = useState(false);
+  const [runningBreakage, setRunningBreakage] = useState(false);
+
+  // Carregamento de Float para Agente
+  const [floatAgentIdent, setFloatAgentIdent] = useState('');
+  const [floatTopupMT, setFloatTopupMT] = useState('5000');
+  const [loadingFloatTopup, setLoadingFloatTopup] = useState(false);
 
   const [transactions, setTransactions] = useState<any[]>([
     {
@@ -103,10 +150,143 @@ export const BackofficeFixIT: React.FC = () => {
     },
   ]);
 
+  const fetchUsers = useCallback(async () => {
+    if (!token) return;
+    setUsersLoading(true);
+    try {
+      const qs = new URLSearchParams({ limit: '80' });
+      if (userRoleFilter) qs.set('role', userRoleFilter);
+      if (userSearch.trim()) qs.set('q', userSearch.trim());
+      const res = await fetch(`${API_BASE_URL}/api/v1/admin/users?${qs.toString()}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const list = await res.json();
+        setAdminUsers(Array.isArray(list) ? list : []);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setUsersLoading(false);
+    }
+  }, [token, userRoleFilter, userSearch]);
+
+  const handleUpdateUserRole = async (targetId: string, newRole: UserRole, newStatus?: string) => {
+    if (!token || !isSuperAdmin) return;
+    setSavingUserId(targetId);
+    setAdminFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/admin/users/${encodeURIComponent(targetId)}/role`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ role: newRole, ...(newStatus ? { status: newStatus } : {}) }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Não foi possível atualizar o papel do utilizador.');
+      setAdminFeedback({
+        type: 'success',
+        text: `Permissão atualizada para ${getRoleMeta(newRole).shortLabel} (${data.status}).`,
+      });
+      await fetchUsers();
+    } catch (err: unknown) {
+      setAdminFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Erro ao atualizar role.',
+      });
+    } finally {
+      setSavingUserId(null);
+    }
+  };
+
+  const handleRunSettlement = async () => {
+    if (!token || !isSuperAdmin) return;
+    setRunningSettlement(true);
+    setAdminFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/admin/settlement/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Falha ao executar liquidação D+1.');
+      setAdminFeedback({ type: 'success', text: 'Liquidação D+1 executada e registada com sucesso!' });
+    } catch (err: unknown) {
+      setAdminFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Erro na liquidação.' });
+    } finally {
+      setRunningSettlement(false);
+    }
+  };
+
+  const handleRunBreakage = async () => {
+    if (!token || !isSuperAdmin) return;
+    setRunningBreakage(true);
+    setAdminFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/admin/breakage/recognize`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('brk'),
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Falha ao apurar breakage.');
+      setAdminFeedback({
+        type: 'success',
+        text: `Breakage apurado (${data.recognized_count ?? 0} vouchers expirados).`,
+      });
+    } catch (err: unknown) {
+      setAdminFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Erro no breakage.' });
+    } finally {
+      setRunningBreakage(false);
+    }
+  };
+
+  const handleAgentFloatTopup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !isSuperAdmin) return;
+    const cents = Math.round((Number(floatTopupMT) || 0) * 100);
+    if (!floatAgentIdent.trim() || cents <= 0) return;
+    setLoadingFloatTopup(true);
+    setAdminFeedback(null);
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/admin/agents/float-topup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-Idempotency-Key': generateIdempotencyKey('flt'),
+        },
+        body: JSON.stringify({
+          agent_wallet_id: floatAgentIdent.trim(),
+          amount_cents: cents,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Erro ao carregar float do agente.');
+      setAdminFeedback({ type: 'success', text: `Float de ${formatMT(cents)} MT carregado com sucesso!` });
+      setFloatAgentIdent('');
+    } catch (err: unknown) {
+      setAdminFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Erro ao carregar float.' });
+    } finally {
+      setLoadingFloatTopup(false);
+    }
+  };
+
   useEffect(() => {
     fetchDashboardData();
     fetchFees();
   }, []);
+
+  useEffect(() => {
+    if (adminTab === 'users') {
+      void fetchUsers();
+    }
+  }, [adminTab, fetchUsers]);
 
   const fetchFees = async () => {
     try {
@@ -167,14 +347,22 @@ export const BackofficeFixIT: React.FC = () => {
         });
       }
 
-      const txRes = await fetch(`${API_BASE_URL}/api/v1/admin/transactions`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const [txRes, recRes] = await Promise.all([
+        fetch(`${API_BASE_URL}/api/v1/admin/transactions`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        fetch(`${API_BASE_URL}/api/v1/admin/reconciliation`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+      ]);
       if (txRes.ok) {
         const txData = await txRes.json();
         if (Array.isArray(txData) && txData.length > 0) {
           setTransactions(txData);
         }
+      }
+      if (recRes.ok) {
+        setReconciliation(await recRes.json());
       }
     } catch {
       // Dados de fallback mantidos
@@ -255,12 +443,64 @@ export const BackofficeFixIT: React.FC = () => {
             className="flex items-center justify-center space-x-2 px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-semibold transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Atualizar Saldos</span>
+            <span>Atualizar Dados</span>
+          </button>
+        </div>
+
+        {/* Barra de Navegação do Admin Dashboard */}
+        <div className="flex flex-wrap gap-2 mt-5 pt-4 border-t border-white/10">
+          {(
+            [
+              { id: 'overview', label: 'Visão Geral & Custódia', icon: Vault },
+              { id: 'users', label: 'Utilizadores & Roles', icon: Users },
+              { id: 'ops', label: 'Taxas, Float & Hot-Cancel', icon: Percent },
+              { id: 'governance', label: 'Governança & Lotes', icon: Scale },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = adminTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setAdminTab(t.id)}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold transition ${
+                  active
+                    ? 'bg-emerald-500 text-slate-950 shadow-md'
+                    : 'bg-white/10 hover:bg-white/15 text-slate-200'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => onNavigate?.('verifications')}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-extrabold bg-amber-400/20 hover:bg-amber-400/30 text-amber-200 border border-amber-400/30 transition ml-auto"
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>Aprovar Contas</span>
           </button>
         </div>
       </div>
 
-      {/* KPI Cards */}
+      {adminFeedback && (
+        <div
+          className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center gap-2 ${
+            adminFeedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-rose-50 border-rose-200 text-rose-800'
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{adminFeedback.text}</span>
+        </div>
+      )}
+
+      {/* ==================== ABA 1: VISÃO GERAL & CUSTÓDIA ==================== */}
+      {adminTab === 'overview' && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between mb-3">
@@ -322,8 +562,10 @@ export const BackofficeFixIT: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
-      {/* SECÇÃO DE GESTÃO DE TAXAS DE OPERADORAS (B2C & C2B) */}
+      {/* ==================== ABA 3: TAXAS, FLOAT & HOT-CANCEL ==================== */}
+      {adminTab === 'ops' && (
       <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-5 border-b border-slate-100 pb-4">
           <div>
@@ -443,11 +685,274 @@ export const BackofficeFixIT: React.FC = () => {
           </div>
         </div>
       </div>
+      )}
 
-      {/* Grid: Hot-Cancel & Informações Regulatórias */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* ==================== ABA 2: UTILIZADORES & ROLES (RBAC) ==================== */}
+      {adminTab === 'users' && (
+        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-5">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <h3 className="font-extrabold text-base text-slate-900 flex items-center gap-2">
+                <Users className="w-5 h-5 text-emerald-600" />
+                Gestão de Utilizadores &amp; Papéis (RBAC)
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Atribua papéis (Cliente, Agente POS, Comerciante, Auditor, Super Admin) ou suspenda contas.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Nome, @user, telefone..."
+                  className="pl-8 pr-3 py-2 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                />
+              </div>
+              <select
+                value={userRoleFilter}
+                onChange={(e) => setUserRoleFilter(e.target.value)}
+                className="px-3 py-2 text-xs font-semibold rounded-xl border border-slate-300 bg-white"
+              >
+                <option value="">Todos os papéis</option>
+                {ALL_ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {getRoleMeta(r).shortLabel}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => void fetchUsers()}
+                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700"
+                title="Atualizar lista"
+              >
+                <RefreshCw className={`w-4 h-4 ${usersLoading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 uppercase font-semibold">
+                <tr>
+                  <th className="py-2.5 px-3">Utilizador</th>
+                  <th className="py-2.5 px-3">Contacto / ID</th>
+                  <th className="py-2.5 px-3">Saldo</th>
+                  <th className="py-2.5 px-3">Papel (Role)</th>
+                  <th className="py-2.5 px-3">Estado</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {adminUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-slate-400">
+                      {usersLoading ? 'A carregar utilizadores...' : 'Nenhum utilizador encontrado.'}
+                    </td>
+                  </tr>
+                ) : (
+                  adminUsers.map((u) => {
+                    const meta = getRoleMeta(u.role);
+                    const isSelf = u.id === user?.id;
+                    return (
+                      <tr key={u.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-3">
+                          <p className="font-bold text-slate-900">{u.full_name}</p>
+                          <p className="text-[11px] text-slate-500 font-mono">
+                            @{u.username || '—'}
+                          </p>
+                        </td>
+                        <td className="py-3 px-3 font-mono text-[11px] text-slate-600">
+                          <div>{u.phone_number}</div>
+                          <div className="text-slate-400">{u.kesh_id}</div>
+                        </td>
+                        <td className="py-3 px-3 font-black text-slate-900 tabular-nums">
+                          {formatMT(u.balance_cents)} MT
+                        </td>
+                        <td className="py-3 px-3">
+                          {isSuperAdmin && !isSelf ? (
+                            <select
+                              value={u.role}
+                              disabled={savingUserId === u.id}
+                              onChange={(e) =>
+                                void handleUpdateUserRole(u.id, e.target.value as UserRole)
+                              }
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-bold bg-white"
+                            >
+                              {ALL_ROLES.map((r) => (
+                                <option key={r} value={r}>
+                                  {getRoleMeta(r).shortLabel}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span
+                              className={`inline-block text-[10px] font-extrabold px-2.5 py-1 rounded-full border ${meta.badgeClass}`}
+                            >
+                              {meta.shortLabel}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3">
+                          {isSuperAdmin && !isSelf ? (
+                            <button
+                              type="button"
+                              disabled={savingUserId === u.id}
+                              onClick={() =>
+                                void handleUpdateUserRole(
+                                  u.id,
+                                  u.role as UserRole,
+                                  u.status === 'ACTIVE' ? 'SUSPENDED' : 'ACTIVE'
+                                )
+                              }
+                              className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition ${
+                                u.status === 'ACTIVE'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200'
+                                  : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-emerald-50 hover:text-emerald-700'
+                              }`}
+                            >
+                              {u.status}
+                            </button>
+                          ) : (
+                            <span className="text-[10px] font-bold text-slate-600">{u.status}</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== ABA 4: GOVERNANÇA, LIQUIDAÇÃO & LOTES ==================== */}
+      {adminTab === 'governance' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-3">
+            <h3 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+              <ArrowRightLeft className="w-4 h-4 text-emerald-600" />
+              Liquidação Diária (Settlement D+1)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Agrega posições líquidas de comerciantes em <code>settlement_batches</code> e verifica a conciliação de custódia.
+            </p>
+            {reconciliation && (
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-700">
+                Estado: <strong>{reconciliation.status || 'EQUILIBRADO'}</strong>
+              </div>
+            )}
+            <button
+              type="button"
+              disabled={!isSuperAdmin || runningSettlement}
+              onClick={() => void handleRunSettlement()}
+              className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black transition"
+            >
+              {runningSettlement ? 'A liquidar...' : 'Executar Settlement D+1'}
+            </button>
+          </div>
+
+          <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-3">
+            <h3 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+              <Scale className="w-4 h-4 text-amber-600" />
+              Breakage (Vouchers Expirados)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Reconhece receita contabilística de vouchers expirados para <code>BREAKAGE_REVENUE</code>.
+            </p>
+            <button
+              type="button"
+              disabled={!isSuperAdmin || runningBreakage}
+              onClick={() => void handleRunBreakage()}
+              className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-xs font-black transition"
+            >
+              {runningBreakage ? 'A apurar...' : 'Apurar Breakage'}
+            </button>
+          </div>
+
+          <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-3">
+            <h3 className="font-extrabold text-sm text-slate-900 flex items-center gap-2">
+              <Briefcase className="w-4 h-4 text-indigo-600" />
+              Ferramentas Corporativas
+            </h3>
+            <p className="text-xs text-slate-500">
+              Aceda rapidamente à fila DLQ de Webhooks, emissão em lote AES-256-GCM e aprovações 4-olhos.
+            </p>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => onNavigate?.('enterprise')}
+                className="py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center gap-1"
+              >
+                <span>DLQ &amp; Lotes</span>
+                <ExternalLink className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('pillars')}
+                className="py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold flex items-center justify-center gap-1"
+              >
+                <span>Maker-Checker</span>
+                <ExternalLink className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== ABA 3 (CONT.): HOT-CANCEL & FLOAT AGENTES ==================== */}
+      {adminTab === 'ops' && (
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Carregamento de Float para Agentes */}
+        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
+          <div className="flex items-center space-x-2 text-emerald-700 mb-2">
+            <Coins className="w-5 h-5" />
+            <h3 className="font-bold text-base text-slate-900">Carregar Float de Agente</h3>
+          </div>
+          <p className="text-xs text-slate-500 mb-4">
+            Credite liquidez operacional (Float) na carteira de um Agente POS autorizado.
+          </p>
+          <form onSubmit={handleAgentFloatTopup} className="space-y-3">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                ID da Carteira do Agente (UUID)
+              </label>
+              <input
+                type="text"
+                value={floatAgentIdent}
+                onChange={(e) => setFloatAgentIdent(e.target.value)}
+                placeholder="UUID da carteira do agente"
+                className="w-full px-3.5 py-2.5 text-xs font-mono border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Montante (MT)</label>
+              <input
+                type="number"
+                min="10"
+                step="1"
+                value={floatTopupMT}
+                onChange={(e) => setFloatTopupMT(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-sm font-bold border border-slate-300 rounded-xl focus:ring-2 focus:ring-emerald-500 outline-none"
+                required
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={!isSuperAdmin || loadingFloatTopup}
+              className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow-sm transition"
+            >
+              {loadingFloatTopup ? 'A carregar...' : 'Carregar Float do Agente'}
+            </button>
+          </form>
+        </div>
+
         {/* Hot-Cancel Tool */}
-        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm lg:col-span-1">
+        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
           <div className="flex items-center space-x-2 text-rose-600 mb-2">
             <ShieldAlert className="w-5 h-5" />
             <h3 className="font-bold text-base text-slate-900">Hot-Cancel (Bloqueio)</h3>
@@ -504,9 +1009,12 @@ export const BackofficeFixIT: React.FC = () => {
             </div>
           )}
         </div>
+      </div>
+      )}
 
-        {/* Tabela do Livro-Razão (Double-Entry Ledger) */}
-        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm lg:col-span-2">
+        {/* Tabela do Livro-Razão (Double-Entry Ledger) — apenas na aba Visão Geral */}
+        {adminTab === 'overview' && (
+        <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="font-bold text-base text-slate-900">Livro-Razão Geral (Audit Trail)</h3>
@@ -559,7 +1067,7 @@ export const BackofficeFixIT: React.FC = () => {
             </table>
           </div>
         </div>
-      </div>
+        )}
     </div>
   );
 };

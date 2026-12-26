@@ -9,6 +9,7 @@
     "lint": "next lint"
   },
   "dependencies": {
+    "@scalar/api-reference-react": "^0.9.107",
     "clsx": "^2.1.1",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.378.0",

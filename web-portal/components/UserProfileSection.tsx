@@ -126,7 +126,7 @@ export const UserProfileSection: React.FC = () => {
   const { user, token, refreshToken, switchPersona, refreshProfile } = useAuth();
   const [profile, setProfile] = useState<FullProfileData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [activeSubTab, setActiveSubTab] = useState<'profile' | 'security' | 'wallet' | 'personas'>('profile');
+  const [activeSubTab, setActiveSubTab] = useState<'profile' | 'security' | 'preferences' | 'wallet' | 'personas'>('profile');
 
   // Feedback States
   const [successMsg, setSuccessMsg] = useState('');
@@ -952,16 +952,6 @@ export const UserProfileSection: React.FC = () => {
             Dados & KYC
           </button>
           <button
-            onClick={() => setActiveSubTab('wallet')}
-            className={`pb-3 px-3 transition flex items-center gap-2 border-b-2 whitespace-nowrap ${activeSubTab === 'wallet'
-                ? 'border-emerald-400 text-emerald-400'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-              }`}
-          >
-            <CreditCard className="w-4 h-4" />
-            Cartões Virtuais
-          </button>
-          <button
             onClick={() => setActiveSubTab('security')}
             className={`pb-3 px-3 transition flex items-center gap-2 border-b-2 whitespace-nowrap ${activeSubTab === 'security'
                 ? 'border-emerald-400 text-emerald-400'
@@ -969,7 +959,27 @@ export const UserProfileSection: React.FC = () => {
               }`}
           >
             <Shield className="w-4 h-4" />
-            Segurança & PIN
+            Segurança & PINs
+          </button>
+          <button
+            onClick={() => setActiveSubTab('preferences')}
+            className={`pb-3 px-3 transition flex items-center gap-2 border-b-2 whitespace-nowrap ${activeSubTab === 'preferences'
+                ? 'border-emerald-400 text-emerald-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+          >
+            <Radio className="w-4 h-4" />
+            Limites, NFC & Privacidade
+          </button>
+          <button
+            onClick={() => setActiveSubTab('wallet')}
+            className={`pb-3 px-3 transition flex items-center gap-2 border-b-2 whitespace-nowrap ${activeSubTab === 'wallet'
+                ? 'border-emerald-400 text-emerald-400'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+          >
+            <CreditCard className="w-4 h-4" />
+            Carteira & Upgrade
           </button>
           {!IS_PRODUCTION && (
             <button
@@ -1410,19 +1420,19 @@ export const UserProfileSection: React.FC = () => {
         </div>
       )}
 
-      {/* SUB-ABA 3: SEGURANÇA, SENHA & USSD PIN */}
+      {/* SUB-ABA 3: SEGURANÇA, SENHA & PINs */}
       {activeSubTab === 'security' && (
         <div className="space-y-6">
-          {/* Painel Visual: PIN Transacional & Preferências NFC Tap */}
+          {/* Painel Visual: Configurar PINs Transacionais */}
           <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/40 border border-emerald-500/30 rounded-3xl p-5 sm:p-6 shadow-xl">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-5">
               <div>
                 <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
                   <Fingerprint className="w-5 h-5 text-emerald-400" />
-                  PIN Transacional & Preferências NFC Tap
+                  PINs Transacionais (4 Dígitos)
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Configure PINs independentes de 4 dígitos para transações gerais, envios e cartão virtual, além do comportamento de aproximação NFC.
+                  Configure PINs independentes de 4 dígitos para transações gerais, envios e cartão virtual. Para ajustar limites, NFC e privacidade, abra a aba <strong className="text-emerald-300">Limites, NFC &amp; Privacidade</strong>.
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
@@ -1438,7 +1448,7 @@ export const UserProfileSection: React.FC = () => {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="max-w-xl">
               {/* Configurar PINs por Tipo */}
               <form onSubmit={handleSaveTxPin} className="space-y-4 bg-slate-800/50 border border-slate-700/70 rounded-2xl p-4">
                 <div className="grid grid-cols-3 gap-1.5 bg-slate-900/80 p-1 rounded-xl">
@@ -1520,9 +1530,28 @@ export const UserProfileSection: React.FC = () => {
                     : 'PIN de Cartão'}
                 </button>
               </form>
+            </div>
+          </div>
 
-              {/* Visibilidade NFC & Regras de Exigência de PIN */}
-              <div className="space-y-2.5 bg-slate-800/50 border border-slate-700/70 rounded-2xl p-4 flex flex-col justify-between">
+          {/* Fecho da secção de PINs da aba Segurança */}
+        </div>
+      )}
+
+      {/* SUB-ABA 4: LIMITES, NFC & PRIVACIDADE (CONFIGURAÇÕES OPERACIONAIS) */}
+      {activeSubTab === 'preferences' && (
+        <div className="space-y-6">
+          <div className="bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/40 border border-emerald-500/30 rounded-3xl p-5 sm:p-6 shadow-xl space-y-5">
+            <div>
+              <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
+                <Radio className="w-5 h-5 text-emerald-400" />
+                Preferências de Privacidade, NFC &amp; Limites por Canal
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Controle a visibilidade da sua conta, pagamento por aproximação (NFC), regras de PIN até 1.500 MT e limites operacionais.
+              </p>
+            </div>
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 <div className="flex items-center justify-between gap-4 p-3 rounded-xl bg-slate-900/70 border border-slate-700/60">
                   <div className="flex items-start gap-3">
                     <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center shrink-0">
@@ -1815,7 +1844,12 @@ export const UserProfileSection: React.FC = () => {
               </div>
             </form>
           </div>
+        </div>
+      )}
 
+      {/* Continuação da aba Segurança: PIN USSD, Alterar Senha & 2FA */}
+      {activeSubTab === 'security' && (
+        <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Card PIN USSD (*777#) */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">

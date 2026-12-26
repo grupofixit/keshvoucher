@@ -6,7 +6,8 @@
 
 import React, { useState, useEffect } from 'react';
 import { useAuth } from './AuthContext';
-import { API_BASE_URL, generateIdempotencyKey, toCents, formatMT } from '../lib/api';
+import { TabType } from './Header';
+import { API_BASE_URL, generateIdempotencyKey, toCents, formatMT, formatMozPhoneLocal } from '../lib/api';
 import { KeshQRCode } from './qr/KeshQRCode';
 import { openSmartNfcModal } from './nfc/useSmartNfcSession';
 import {
@@ -24,12 +25,22 @@ import {
   UserCheck,
   AlertTriangle,
   Wifi,
+  QrCode,
+  Users,
 } from 'lucide-react';
 
-export const AgentPOSTerminal: React.FC = () => {
-  const { token, refreshProfile } = useAuth();
+export interface AgentPOSTerminalProps {
+  onNavigate?: (tab: TabType) => void;
+}
+
+export const AgentPOSTerminal: React.FC<AgentPOSTerminalProps> = ({ onNavigate }) => {
+  const { user, token, balanceCents, refreshProfile } = useAuth();
   const [activeMode, setActiveMode] = useState<'issue_pin' | 'direct_recharge' | 'fulfill_code' | 'pay_bill'>('issue_pin');
-  const [floatBalance, setFloatBalance] = useState(5000000); // 50.000,00 MT em centavos
+  const [floatBalance, setFloatBalance] = useState(balanceCents || 0);
+
+  useEffect(() => {
+    setFloatBalance(balanceCents || 0);
+  }, [balanceCents]);
 
   // Modo A: Emissão de Talão 16 Dígitos
   const [selectedAmount, setSelectedAmount] = useState<number>(100);
@@ -376,24 +387,42 @@ export const AgentPOSTerminal: React.FC = () => {
               <span>Saldo de Flutuação (Float) do Agente</span>
             </div>
             <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-emerald-900/60 text-emerald-100 font-semibold border border-emerald-600/40">
-              Banca Maxixe Central #001
+              {user?.kesh_id || 'Agente POS'}
             </span>
           </div>
-          <div className="text-3xl font-black tracking-tight">
-            {(floatBalance / 100).toLocaleString('pt-MZ', { minimumFractionDigits: 2 })} MT
+          <div className="text-3xl font-black tracking-tight tabular-nums">
+            {formatMT(floatBalance)} MT
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 mt-3 pt-3 border-t border-white/15">
             <p className="text-xs text-emerald-100/90">
-              Operador: <strong>João Tembe</strong> (+258 84 998 8776) • Recarga via SIMOrede ou M-Pesa
+              Operador: <strong>{user?.full_name || 'Agente Kesh'}</strong> ({formatMozPhoneLocal(user?.phone_number)})
             </p>
-            <button
-              type="button"
-              onClick={() => openSmartNfcModal({ tab: 'charge' })}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-950/80 hover:bg-slate-950 text-amber-300 border border-amber-400/40 text-xs font-black shadow-md transition"
-            >
-              <Wifi className="w-3.5 h-3.5" />
-              <span>Cobrar por NFC (POS)</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openSmartNfcModal({ tab: 'charge' })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-950/80 hover:bg-slate-950 text-amber-300 border border-amber-400/40 text-xs font-black shadow-md transition"
+              >
+                <Wifi className="w-3.5 h-3.5" />
+                <span>Cobrar NFC</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('storepay')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                <span>Validar 6D</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('enterprise')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Sub-Agentes</span>
+              </button>
+            </div>
           </div>
         </div>
 

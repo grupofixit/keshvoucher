@@ -7,6 +7,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { UserProfile } from '../AuthContext';
 import { formatMozPhoneLocal, formatUserHandle } from '../../lib/api';
+import { getRoleMeta } from '../../lib/roles';
 import { TabType } from '../Header';
 import {
   User,
@@ -53,18 +54,7 @@ export const UserDropdown: React.FC<UserDropdownProps> = ({
         .toUpperCase()
     : (user.username || 'KV').slice(0, 2).toUpperCase();
 
-  const getRoleBadgeColor = (role: string) => {
-    switch (role) {
-      case 'SUPER_ADMIN':
-        return 'bg-slate-900 text-amber-300 border-slate-800';
-      case 'MERCHANT_ADMIN':
-        return 'bg-teal-50 text-teal-800 border-teal-200';
-      case 'AGENT_POS':
-        return 'bg-emerald-50 text-emerald-800 border-emerald-200';
-      default:
-        return 'bg-amber-50 text-amber-800 border-amber-200';
-    }
-  };
+  const roleMeta = getRoleMeta(user.role);
 
   return (
     <div className="relative" ref={dropdownRef}>
@@ -105,11 +95,9 @@ export const UserDropdown: React.FC<UserDropdownProps> = ({
               {user.email || formatMozPhoneLocal(user.phone_number)}
             </p>
             <span
-              className={`inline-block text-[9px] font-extrabold px-2 py-0.5 rounded-full border ${getRoleBadgeColor(
-                user.role
-              )}`}
+              className={`inline-block text-[9px] font-extrabold px-2 py-0.5 rounded-full border ${roleMeta.badgeClass}`}
             >
-              {user.role}
+              {roleMeta.shortLabel}
             </span>
           </div>
         </div>
@@ -124,7 +112,7 @@ export const UserDropdown: React.FC<UserDropdownProps> = ({
             className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-semibold text-slate-700 hover:text-emerald-800 hover:bg-emerald-50 rounded-xl transition text-left"
           >
             <User className="w-4 h-4 text-emerald-600" />
-            <span>Minha Carteira & Perfil</span>
+            <span>Configurações & Perfil</span>
           </button>
 
           <button

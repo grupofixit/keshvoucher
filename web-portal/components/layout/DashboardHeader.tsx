@@ -56,20 +56,20 @@ const tabTitles: Record<TabType, { title: string; subtitle: string }> = {
     subtitle: 'Pagamento em garantia até confirmação de entrega',
   },
   backoffice: {
-    title: 'Backoffice & Custódia',
-    subtitle: 'Custódia, taxas operacionais e conciliação',
+    title: 'Admin Dashboard',
+    subtitle: 'Custódia, utilizadores, taxas, governança e liquidação',
   },
   developer: {
-    title: 'API & Integrações',
-    subtitle: 'Chaves de API, SDK oficial e webhooks',
+    title: 'Portal do Comerciante',
+    subtitle: 'Resumo da loja, chaves de API, SDK e webhooks',
   },
   enterprise: {
     title: 'Operações em Lote',
     subtitle: 'Emissão corporativa e gestão de sub-agentes',
   },
   agent: {
-    title: 'Terminal POS',
-    subtitle: 'Emissão de talões, recargas e cobrança presencial',
+    title: 'Portal do Agente',
+    subtitle: 'Terminal POS, talões, recargas, float e sub-agentes',
   },
   cashin: {
     title: 'Depositar & KeshPin',
@@ -108,8 +108,8 @@ const tabTitles: Record<TabType, { title: string; subtitle: string }> = {
     subtitle: 'Menu interativo USSD sem internet',
   },
   profile: {
-    title: 'Perfil & Segurança',
-    subtitle: 'Identificação, PIN de segurança e limites',
+    title: 'Configurações',
+    subtitle: 'Perfil, PINs de segurança, limites, NFC e privacidade',
   },
   verifications: {
     title: 'Aprovar Contas',
